@@ -15,6 +15,7 @@ import { authClient } from "@/lib/auth/client";
 import {
   describePasswordRefusal,
   newPasswordLengthError,
+  PASSWORD_MIN_LENGTH,
   PASSWORD_TOO_LONG_MESSAGE,
   PASSWORD_TOO_SHORT_MESSAGE,
 } from "@/lib/password-messages";
@@ -717,7 +718,7 @@ function ResetPasswordCard({ resetToken }: { resetToken: string }) {
             autoComplete="new-password"
             disabled={formLocked}
             error={error ?? undefined}
-            helper="Must be at least 15 characters"
+            helper={`Must be at least ${PASSWORD_MIN_LENGTH} characters`}
             label="New password"
             name="reset-password"
             onChange={(event) => {

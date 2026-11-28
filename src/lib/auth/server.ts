@@ -32,6 +32,7 @@ import {
   isMissingSchemaError,
 } from "../settings.ts";
 import { enforceSessionLimits } from "../session-controls.ts";
+import { PASSWORD_MIN_LENGTH } from "../password-messages.ts";
 import { clearFailedSignIns } from "../sign-in-security.ts";
 import {
   getEnv,
@@ -409,7 +410,7 @@ export function createAppAuth({
     emailAndPassword: {
       enabled: true,
       maxPasswordLength: 128,
-      minPasswordLength: 15,
+      minPasswordLength: PASSWORD_MIN_LENGTH,
       requireEmailVerification: true,
       revokeSessionsOnPasswordReset: true,
       onPasswordReset: async ({ user }, request) => {

@@ -78,24 +78,24 @@ test("signUpSchema preserves surrounding spaces and counts them in password leng
     password: PADDED_PASSWORD,
   });
 
-  // 15 characters total (11 trimmed): valid because spaces are part of the password.
-  const fifteenWithSpaces = "  elevenchars  ";
+  // 8 characters total (3 trimmed): valid because spaces are part of the password.
+  const eightWithSpaces = "  five  ";
 
-  assert.equal(fifteenWithSpaces.length, 15);
+  assert.equal(eightWithSpaces.length, 8);
   assert.equal(
     signUpSchema.parse({
       email: "sender@example.com",
       fullName: "Jane Smith",
-      password: fifteenWithSpaces,
+      password: eightWithSpaces,
     }).password,
-    fifteenWithSpaces,
+    eightWithSpaces,
   );
 
   assert.equal(
     signUpSchema.safeParse({
       email: "sender@example.com",
       fullName: "Jane Smith",
-      password: "  short  ",
+      password: " short ",
     }).success,
     false,
   );
@@ -132,17 +132,28 @@ test("signUpSchema preserves surrounding spaces and counts them in password leng
 });
 
 test("updatePasswordSchema preserves surrounding spaces in both current and new passwords", () => {
-  const newPasswordWithSpaces = "  thirteenchars  ";
+  const newPasswordWithSpaces = "  six  ";
 
-  assert.equal(newPasswordWithSpaces.length, 17);
+  assert.equal(newPasswordWithSpaces.length, 7);
+  assert.equal(
+    updatePasswordSchema.safeParse({
+      currentPassword: PADDED_PASSWORD,
+      newPassword: newPasswordWithSpaces,
+    }).success,
+    false,
+  );
+
+  const eightWithSpaces = "  five  ";
+
+  assert.equal(eightWithSpaces.length, 8);
   const parsed = updatePasswordSchema.parse({
     currentPassword: PADDED_PASSWORD,
-    newPassword: newPasswordWithSpaces,
+    newPassword: eightWithSpaces,
   });
 
   assert.deepEqual(parsed, {
     currentPassword: PADDED_PASSWORD,
-    newPassword: newPasswordWithSpaces,
+    newPassword: eightWithSpaces,
   });
 
   assert.equal(
@@ -155,7 +166,7 @@ test("updatePasswordSchema preserves surrounding spaces in both current and new 
   assert.equal(
     updatePasswordSchema.safeParse({
       currentPassword: PADDED_PASSWORD,
-      newPassword: "  too short  ",
+      newPassword: " short ",
     }).success,
     false,
   );
@@ -174,18 +185,19 @@ test("resetPasswordSchema preserves surrounding spaces and enforces length bound
     PADDED_PASSWORD,
   );
 
-  const fifteenWithSpaces = "  elevenchars  ";
+  const eightWithSpaces = "  five  ";
 
+  assert.equal(eightWithSpaces.length, 8);
   assert.equal(
-    resetPasswordSchema.parse({ newPassword: fifteenWithSpaces }).newPassword,
-    fifteenWithSpaces,
+    resetPasswordSchema.parse({ newPassword: eightWithSpaces }).newPassword,
+    eightWithSpaces,
   );
   assert.equal(
     resetPasswordSchema.safeParse({ newPassword: "" }).success,
     false,
   );
   assert.equal(
-    resetPasswordSchema.safeParse({ newPassword: "  too short  " }).success,
+    resetPasswordSchema.safeParse({ newPassword: " short " }).success,
     false,
   );
   assert.equal(

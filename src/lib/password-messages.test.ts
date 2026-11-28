@@ -15,12 +15,12 @@ test("a new password over 128 characters is told the maximum, not the minimum (i
   assert.equal(overLimit.length, 129);
   assert.equal(newPasswordLengthError(overLimit), PASSWORD_TOO_LONG_MESSAGE);
   assert.equal(newPasswordLengthError(overLimit.slice(0, 128)), null);
-  assert.equal(newPasswordLengthError("a".repeat(15)), null);
+  assert.equal(newPasswordLengthError("a".repeat(8)), null);
   assert.equal(
-    newPasswordLengthError("a".repeat(14)),
+    newPasswordLengthError("a".repeat(7)),
     PASSWORD_TOO_SHORT_MESSAGE,
   );
-  assert.equal(newPasswordLengthError("  12345678901  "), null);
+  assert.equal(newPasswordLengthError("  12345678  "), null);
   assert.equal(
     newPasswordLengthError(` ${"a".repeat(127)} `),
     PASSWORD_TOO_LONG_MESSAGE,

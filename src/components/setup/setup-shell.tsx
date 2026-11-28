@@ -487,14 +487,14 @@ function SetupForm({
               autoComplete="new-password"
               disabled={isSubmitting}
               error={errors.password}
-              helper="15 to 128 characters. Let your password manager make one."
+              helper="8 to 128 characters. Let your password manager make one."
               label="Password"
               // No maxLength: the browser would cut a longer password short
               // without a word, and the account would get a password other
               // than the one typed. Setup refuses one over 128 instead.
-              minLength={15}
+              minLength={8}
               name="setup-password"
-              passwordRules="minlength: 20; maxlength: 64; required: lower; required: upper; required: digit; allowed: [-_.!@#$%^&*];"
+              passwordRules="minlength: 8; maxlength: 64; required: lower; required: upper; required: digit; allowed: [-_.!@#$%^&*];"
               onChange={handleChange("password")}
               placeholder="Enter a password"
               readOnly={false}
