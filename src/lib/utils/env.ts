@@ -272,7 +272,10 @@ export function getEnv(env: EnvSource = process.env) {
     },
     email: {
       apiKey: readEnv(env, "RESEND_API_KEY"),
-      senderAddress: readEnv(env, "RESEND_FROM_EMAIL"),
+      // SMTP_FROM_EMAIL does the same job for an install that sends through
+      // its own mail server.
+      senderAddress:
+        readEnv(env, "RESEND_FROM_EMAIL") ?? readEnv(env, "SMTP_FROM_EMAIL"),
       supportAddress: readEnv(env, "SUPPORT_EMAIL"),
     },
     internal: {

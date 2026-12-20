@@ -349,7 +349,7 @@ export function OrganizationSettings({
                 error={errors.senderAddress}
                 helper={
                   values.senderAddressFromEnv
-                    ? "Set by the RESEND_FROM_EMAIL environment variable."
+                    ? "Set by the RESEND_FROM_EMAIL or SMTP_FROM_EMAIL environment variable."
                     : "The address emails come from, at a domain you own. A subdomain such as notifications@sign.yourcompany.com keeps this site's mail apart from your everyday email."
                 }
                 label="Send email from"
@@ -984,6 +984,31 @@ function describeEmailStatus(status: EmailStatus): {
         ready: true,
         title: "Email is working",
       };
+    case "smtp":
+      return status.message
+        ? {
+            lines: [
+              `This site sends through the mail server ${status.host}:${String(status.port)}${status.user ? ` as ${status.user}` : ""}, and it could not log in: ${status.message}`,
+            ],
+            ready: false,
+            steps: [
+              {
+                text: "Check SMTP_HOST, SMTP_PORT, SMTP_USER and SMTP_PASSWORD where this site runs (on Vercel: Settings, then Environment Variables). Port 465 uses TLS from the start; for port 587 (STARTTLS) also set SMTP_SECURE=false.",
+              },
+              {
+                text: "Redeploy or restart the app so it picks up the change, then reload this page.",
+              },
+            ],
+            title: "The mail server refused this site",
+          }
+        : {
+            lines: [
+              `Emails are sent from ${status.senderAddress} through the mail server ${status.host}:${String(status.port)}, which accepted this site's login.`,
+              "Send yourself a test email to make sure messages arrive.",
+            ],
+            ready: true,
+            title: "Email is working",
+          };
     case "error":
       return {
         lines: [

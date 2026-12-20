@@ -7,8 +7,12 @@ import {
   isResendTestSender,
 } from "./services/email-addresses.ts";
 import {
+  applySmtpSender,
+  createSmtpTransport,
   isCaptureEmailDriverAllowed,
+  readSmtpConfig,
   resolveEmailDriver,
+  type SmtpTransport,
 } from "./services/email.ts";
 import {
   getSettings,
@@ -72,7 +76,19 @@ export type EmailStatus =
       senderAddress: string;
     }
   | { state: "ready"; domain: string; senderAddress: string }
-  | { state: "error"; message: string; senderAddress: string };
+  | { state: "error"; message: string; senderAddress: string }
+  /**
+   * Sending through the install's own SMTP server (EMAIL_DRIVER=smtp or
+   * SMTP_HOST set). `message` is set when logging in to it failed.
+   */
+  | {
+      state: "smtp";
+      host: string;
+      message?: string;
+      port: number;
+      senderAddress: string;
+      user: string;
+    };
 
 /** The parts of the Resend SDK used here. Replaced by a fake in tests. */
 const RESEND_REGIONS = [
@@ -110,6 +126,8 @@ type EmailStatusOptions = {
   /** Replaced in tests, where there is no database to write the result to. */
   recordReady?: (ready: boolean) => Promise<void>;
   settings?: ResolvedSettings;
+  /** Replaced in tests, where there is no mail server to log in to. */
+  smtpTransport?: SmtpTransport;
 };
 
 // Whether Resend refused because this key is not allowed to look at
@@ -381,11 +399,98 @@ async function findDomain(
 
 // Finds out everything short of the domain's DNS records, which cost one
 // more request and are fetched by whoever needs them.
+/**
+ * With an SMTP server there are no domains to look at here: the server's
+ * own administrator set those up. What can be checked is that the server
+ * answers and accepts this install's user name and password.
+ */
+async function inspectSmtp({
+  env = process.env,
+  recordReady,
+  settings,
+  smtpTransport,
+}: EmailStatusOptions): Promise<Inspection> {
+  const noop = async () => undefined;
+  let config;
+
+  try {
+    config = readSmtpConfig(env);
+  } catch (error) {
+    // A setting is there but unusable (a missing password, a port that is
+    // not a number): reported in the same card, in the variable's words.
+    return {
+      client: null,
+      domainId: null,
+      markReady: noop,
+      status: {
+        host: readEnv(env, "SMTP_HOST") ?? "",
+        message: error instanceof Error ? error.message : String(error),
+        port: Number(readEnv(env, "SMTP_PORT")) || 465,
+        senderAddress: "",
+        state: "smtp",
+        user: readEnv(env, "SMTP_USER") ?? "",
+      },
+    };
+  }
+
+  if (!config) {
+    return {
+      client: null,
+      domainId: null,
+      markReady: noop,
+      status: {
+        onVercel: readEnv(env, "VERCEL") === "1",
+        state: "missing_key",
+      },
+    };
+  }
+
+  const resolvedSettings = settings ?? (await getSettings(env));
+  const markReady =
+    recordReady ??
+    ((ready: boolean) => defaultRecordReady(ready, resolvedSettings));
+  const senderAddress = extractEmailAddress(
+    buildEmailAddresses(applySmtpSender(resolvedSettings, config), config.user)
+      .senderAddress,
+  );
+  const base = {
+    host: config.host,
+    port: config.port,
+    senderAddress,
+    state: "smtp" as const,
+    user: config.user,
+  };
+
+  try {
+    await (smtpTransport ?? createSmtpTransport(config)).verify();
+  } catch (error) {
+    await markReady(false);
+
+    return {
+      client: null,
+      domainId: null,
+      markReady,
+      status: {
+        ...base,
+        message:
+          error instanceof Error && error.message
+            ? error.message
+            : "The mail server could not be reached.",
+      },
+    };
+  }
+
+  await markReady(true);
+
+  return { client: null, domainId: null, markReady, status: base };
+}
+
 async function inspectEmail({
   domainsClient,
   env = process.env,
   recordReady,
   settings,
+  smtpTransport,
 }: EmailStatusOptions): Promise<Inspection> {
   const noop = async () => undefined;
 
@@ -401,6 +506,10 @@ async function inspectEmail({
             state: "capture_refused",
           },
     };
+  }
+
+  if (!domainsClient && resolveEmailDriver(env) === "smtp") {
+    return inspectSmtp({ env, recordReady, settings, smtpTransport });
   }
 
   const client = domainsClient ?? createDomainsClient(env);
