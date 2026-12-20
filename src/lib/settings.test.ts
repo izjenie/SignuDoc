@@ -10,6 +10,7 @@ import {
 
 const stored: AppSettings = {
   allowedEmailDomains: ["acme.com"],
+  allowedEmails: [],
   brandColor: null,
   consentDisclosure: null,
   emailReadyAt: null,
@@ -124,6 +125,15 @@ test("sign-up is offered only when someone could actually sign up", () => {
   assert.equal(
     available({ allowedEmailDomains: [], signupMode: "domains" }),
     false,
+  );
+  // A list of single addresses, with no domain, still lets somebody in.
+  assert.equal(
+    available({
+      allowedEmailDomains: [],
+      allowedEmails: ["jane.doe@gmail.com"],
+      signupMode: "domains",
+    }),
+    true,
   );
   assert.equal(available({ signupMode: "closed" }), false);
 });

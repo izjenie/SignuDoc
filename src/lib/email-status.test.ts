@@ -13,6 +13,7 @@ import { resolveSettings, type AppSettings } from "./settings.ts";
 
 const stored: AppSettings = {
   allowedEmailDomains: ["acme.com"],
+  allowedEmails: [],
   brandColor: null,
   consentDisclosure: null,
   emailReadyAt: null,

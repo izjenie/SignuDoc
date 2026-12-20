@@ -15,18 +15,22 @@ import {
   type AppSettings,
   type ResolvedSettings,
 } from "./settings.ts";
-import { parseEmailDomainList, SIGNUP_MODES } from "./signup-policy.ts";
+import {
+  formatSignupAllowList,
+  parseSignupAllowList,
+  SIGNUP_MODES,
+} from "./signup-policy.ts";
 
 // What an administrator can change on the Organization tab in Settings.
 
 export type OrganizationSettingsField =
-  | "allowedEmailDomains"
   | "brandColor"
   | "consentDisclosure"
   | "organizationName"
   | "privacyUrl"
   | "retentionDays"
   | "senderAddress"
+  | "signupAllowList"
   | "signupMode"
   | "supportAddress"
   | "termsUrl";
@@ -43,7 +47,6 @@ export class OrganizationSettingsError extends Error {
 
 /** The values the Organization form shows and sends back. */
 export type OrganizationSettingsView = {
-  allowedEmailDomains: string;
   /** "#rrggbb", or empty for the default color. */
   brandColor: string;
   /** The administrator's own disclosure, or empty for the built-in one. */
@@ -67,6 +70,11 @@ export type OrganizationSettingsView = {
   retentionDays: string;
   senderAddress: string;
   senderAddressFromEnv: boolean;
+  /**
+   * Who may sign up under the "domains" rule, as typed: whole domains as
+   * "*@yourcompany.com" and single addresses as they are.
+   */
+  signupAllowList: string;
   signupMode: AppSettings["signupMode"];
   supportAddress: string;
   supportAddressFromEnv: boolean;
@@ -77,7 +85,6 @@ export function toOrganizationSettingsView(
   settings: ResolvedSettings,
 ): OrganizationSettingsView {
   return {
-    allowedEmailDomains: settings.allowedEmailDomains.join(", "),
     brandColor: settings.brandColor ?? "",
     consentDisclosure: settings.consentDisclosure ?? "",
     defaultConsentDisclosure: standardDisclosureTemplate(),
@@ -96,6 +103,7 @@ export function toOrganizationSettingsView(
       settings.retentionDays === null ? "" : String(settings.retentionDays),
     senderAddress: settings.senderAddress ?? "",
     senderAddressFromEnv: settings.senderAddressFromEnv,
+    signupAllowList: formatSignupAllowList(settings),
     signupMode: settings.signupMode,
     supportAddress: settings.supportAddress ?? "",
     supportAddressFromEnv: settings.supportAddressFromEnv,
@@ -147,7 +155,6 @@ const optionalBrandColor = z.preprocess(
 );
 
 const organizationSettingsSchema = z.object({
-  allowedEmailDomains: z.string().max(4000).default(""),
   brandColor: optionalBrandColor.default(null),
   // Left out means unchanged. The length is judged after tidying, below; this
   // only keeps an absurd request from getting that far.
@@ -165,19 +172,21 @@ const organizationSettingsSchema = z.object({
     }, z.number().int().min(30).max(36_500).nullable())
     .default(null),
   senderAddress: optionalEmail.default(null),
+  signupAllowList: z.string().max(20_000).default(""),
   signupMode: z.enum(SIGNUP_MODES),
   supportAddress: optionalEmail.default(null),
   termsUrl: optionalWebUrl.default(null),
 });
 
 const FIELD_MESSAGES: Record<OrganizationSettingsField, string> = {
-  allowedEmailDomains: "Enter one or more domains, such as yourcompany.com",
   brandColor: "Enter a color as six letters and digits, such as #1a73e8",
   consentDisclosure: "Enter the words signers should read, or leave this empty",
   organizationName: "Enter the name of your organization",
   privacyUrl: "Enter a full web address starting with https://",
   retentionDays: "Enter a number of days, 30 or more, or leave this empty",
   senderAddress: "Enter a valid email address, or leave this empty",
+  signupAllowList:
+    "Enter one or more domains or email addresses, such as *@yourcompany.com",
   signupMode: "Choose who can create an account",
   supportAddress: "Enter an email address people can write to for help",
   termsUrl: "Enter a full web address starting with https://",
@@ -270,18 +279,32 @@ export async function updateOrganizationSettings(
   }
 
   const input = parsed.data;
-  // The list of domains only means something, and is only shown, when
-  // sign-up is limited to domains. Under any other rule the stored list is
-  // kept as it is, and whatever was left in the hidden field is not judged.
-  const domainRule = input.signupMode === "domains";
-  const { domains, invalid } = parseEmailDomainList(
-    domainRule ? input.allowedEmailDomains : "",
+  // The list of domains and addresses only means something, and is only
+  // shown, when sign-up is limited to it. Under any other rule the stored
+  // list is kept as it is, and whatever was left in the hidden field is not
+  // judged.
+  const listRule = input.signupMode === "domains";
+  const { domains, emails, invalid, publicDomains } = parseSignupAllowList(
+    listRule ? input.signupAllowList : "",
   );
 
   if (invalid.length > 0) {
-    fieldErrors.allowedEmailDomains = `Not a domain: ${invalid.slice(0, 3).join(", ")}`;
-  } else if (domainRule && domains.length === 0) {
-    fieldErrors.allowedEmailDomains = FIELD_MESSAGES.allowedEmailDomains;
+    fieldErrors.signupAllowList = `Not a domain or an email address: ${invalid.slice(0, 3).join(", ")}`;
+  } else if (publicDomains.length > 0) {
+    // A whole domain has to be an organization's own. Anyone can get an
+    // address at a public mailbox provider, so people there are let in one
+    // address at a time.
+    const named = publicDomains
+      .slice(0, 3)
+      .map((domain) => `@${domain}`)
+      .join(", ");
+
+    fieldErrors.signupAllowList =
+      publicDomains.length === 1
+        ? `Anyone can get an address at ${named}, so it can't be allowed as a whole domain. Add each person's own address instead, such as name${named}.`
+        : `Anyone can get an address at ${named}, so they can't be allowed as whole domains. Add each person's own address instead.`;
+  } else if (listRule && domains.length === 0 && emails.length === 0) {
+    fieldErrors.signupAllowList = FIELD_MESSAGES.signupAllowList;
   }
 
   // Setup does not finish without a support address, and it cannot be
@@ -314,7 +337,9 @@ export async function updateOrganizationSettings(
 
   return saveSettings(
     {
-      ...(domainRule ? { allowedEmailDomains: domains } : {}),
+      ...(listRule
+        ? { allowedEmailDomains: domains, allowedEmails: emails }
+        : {}),
       organizationName: input.organizationName,
       retentionDays: input.retentionDays,
       signupMode: input.signupMode,
@@ -345,6 +370,7 @@ export async function updateOrganizationSettings(
 
 const AUDITED_SETTINGS = [
   "allowedEmailDomains",
+  "allowedEmails",
   "brandColor",
   "consentDisclosure",
   "organizationName",

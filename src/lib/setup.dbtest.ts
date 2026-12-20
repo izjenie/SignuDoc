@@ -460,6 +460,79 @@ test("a database that is behind this version still applies its sign-up rule", as
   }
 });
 
+test("a single address on the list can sign up, and only that address", async () => {
+  await insertUser("owner@acme.com", "admin");
+  await saveSettings(
+    {
+      allowedEmailDomains: ["acme.com"],
+      allowedEmails: ["jane.doe@gmail.com"],
+      setupCompletedAt: 1,
+      signupMode: "domains",
+    },
+    database,
+  );
+
+  // Both lists come back from the row as they went in.
+  const saved = await readStoredSettings(database);
+
+  assert.deepEqual(saved?.allowedEmailDomains, ["acme.com"]);
+  assert.deepEqual(saved?.allowedEmails, ["jane.doe@gmail.com"]);
+
+  assert.deepEqual(await signUp("sam@acme.com"), { allowed: true });
+  assert.deepEqual(await signUp("Jane.Doe@Gmail.com"), { allowed: true });
+
+  const refused = await signUp("someone.else@gmail.com");
+
+  assert.equal(refused.allowed, false);
+  assert.equal(
+    refused.allowed ? null : refused.code,
+    "signup_domain_not_allowed",
+  );
+
+  // Taken off the list behind the app's back, as another instance's save
+  // would be: the address is turned away at once.
+  await database.query(
+    "update public.app_settings set allowed_emails = '{}' where id",
+  );
+
+  assert.equal((await signUp("jane.doe@gmail.com")).allowed, false);
+  assert.deepEqual(await signUp("sam@acme.com"), { allowed: true });
+});
+
+test("a database from before single addresses still applies its domain rule", async () => {
+  await insertUser("owner@acme.com", "admin");
+  await saveSettings(
+    {
+      allowedEmailDomains: ["acme.com"],
+      allowedEmails: ["jane.doe@gmail.com"],
+      setupCompletedAt: 1,
+      signupMode: "domains",
+    },
+    database,
+  );
+
+  // The table as it was before this column, as if its migration had not
+  // run. It is put back whatever happens below.
+  await database.query(
+    "alter table public.app_settings rename column allowed_emails to allowed_emails_later",
+  );
+
+  try {
+    const beforeAddresses = await readStoredSettings(database);
+
+    assert.equal(beforeAddresses?.signupMode, "domains");
+    assert.deepEqual(beforeAddresses?.allowedEmailDomains, ["acme.com"]);
+    assert.deepEqual(beforeAddresses?.allowedEmails, []);
+    assert.deepEqual(await signUp("sam@acme.com"), { allowed: true });
+    // Nobody is let in on the strength of a list that cannot be read.
+    assert.equal((await signUp("jane.doe@gmail.com")).allowed, false);
+  } finally {
+    await database.query(
+      "alter table public.app_settings rename column allowed_emails_later to allowed_emails",
+    );
+  }
+});
+
 test("an email check only vouches for the sender address it was made with", async () => {
   const readyAt = async () =>
     (await readStoredSettings(database))?.emailReadyAt ?? null;

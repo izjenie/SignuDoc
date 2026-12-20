@@ -1,5 +1,6 @@
 import { normalizeBrandColor } from "./brand-color.ts";
 import type { ResolvedSettings } from "./settings.ts";
+import { isSignupAvailable } from "./signup-policy.ts";
 
 // What an install calls itself.
 //
@@ -69,10 +70,7 @@ export const HOSTED_BRANDING: Branding = {
 };
 
 export function buildBranding(settings: ResolvedSettings): Branding {
-  const signupAvailable =
-    settings.signupMode === "open" ||
-    (settings.signupMode === "domains" &&
-      settings.allowedEmailDomains.length > 0);
+  const signupAvailable = isSignupAvailable(settings);
 
   if (settings.hosted) {
     return {

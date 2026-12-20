@@ -13,6 +13,7 @@ import { resolveSettings, type AppSettings } from "./settings.ts";
 
 const stored: AppSettings = {
   allowedEmailDomains: ["acme.com"],
+  allowedEmails: [],
   brandColor: null,
   consentDisclosure: null,
   emailReadyAt: null,
@@ -34,6 +35,7 @@ const stored: AppSettings = {
 
 const storedRow = {
   allowed_email_domains: stored.allowedEmailDomains,
+  allowed_emails: stored.allowedEmails,
   brand_color: stored.brandColor,
   consent_disclosure: stored.consentDisclosure,
   email_ready_at: stored.emailReadyAt,
@@ -71,10 +73,10 @@ function fakeDatabase(row = storedRow) {
 
 // What the form sends: every field, as it is shown.
 const form = {
-  allowedEmailDomains: "acme.com",
   organizationName: "Acme Corp",
   privacyUrl: "",
   senderAddress: "sign@acme.com",
+  signupAllowList: "*@acme.com",
   signupMode: "domains",
   supportAddress: "help@acme.com",
   termsUrl: "",
@@ -187,13 +189,23 @@ test("an address the administrator can edit is still checked", async () => {
   assert.equal(saved.values, null);
 });
 
-test("what is left in the hidden domain field does not block closing or opening sign-up", async () => {
-  const current = resolveSettings(stored, {});
+test("what is left in the hidden list field does not block closing or opening sign-up", async () => {
+  const current = resolveSettings(
+    { ...stored, allowedEmails: ["jane.doe@gmail.com"] },
+    {},
+  );
 
   for (const signupMode of ["closed", "open"]) {
-    const { database } = fakeDatabase();
+    const { database } = fakeDatabase({
+      ...storedRow,
+      allowed_emails: ["jane.doe@gmail.com"],
+    });
     const result = await updateOrganizationSettings(
-      { ...form, allowedEmailDomains: "not a domain, ???", signupMode },
+      {
+        ...form,
+        signupAllowList: "not a domain, ???, *@gmail.com",
+        signupMode,
+      },
       current,
       database,
     );
@@ -201,40 +213,132 @@ test("what is left in the hidden domain field does not block closing or opening 
     assert.equal(result.signupMode, signupMode);
     // The list from before is kept for when the rule is switched back.
     assert.deepEqual(result.allowedEmailDomains, ["acme.com"]);
+    assert.deepEqual(result.allowedEmails, ["jane.doe@gmail.com"]);
   }
 });
 
-test("under the domain rule the list is checked and saved", async () => {
+test("under the list rule the domains are checked and saved", async () => {
   const current = resolveSettings(stored, {});
   const accepted = fakeDatabase();
   const result = await updateOrganizationSettings(
-    { ...form, allowedEmailDomains: "acme.com, Acme.co.uk" },
+    { ...form, signupAllowList: "acme.com, *@Acme.co.uk" },
     current,
     accepted.database,
   );
 
   assert.deepEqual(result.allowedEmailDomains, ["acme.co.uk", "acme.com"]);
+  assert.deepEqual(result.allowedEmails, []);
 
-  for (const allowedEmailDomains of ["not a domain", ""]) {
+  for (const signupAllowList of ["not a domain", "jane@acme", ""]) {
     const refused = fakeDatabase();
 
     await assert.rejects(
       updateOrganizationSettings(
-        { ...form, allowedEmailDomains },
+        { ...form, signupAllowList },
         current,
         refused.database,
       ),
       (error: unknown) => {
         assert.ok(error instanceof OrganizationSettingsError);
-        assert.deepEqual(Object.keys(error.fieldErrors), [
-          "allowedEmailDomains",
-        ]);
+        assert.deepEqual(Object.keys(error.fieldErrors), ["signupAllowList"]);
 
         return true;
       },
     );
     assert.equal(refused.saved.values, null);
   }
+});
+
+test("single addresses are saved beside the domains, or on their own", async () => {
+  const current = resolveSettings(stored, {});
+  const mixed = fakeDatabase();
+  const result = await updateOrganizationSettings(
+    {
+      ...form,
+      signupAllowList:
+        "*@acme.com, *@acme.co.uk\nJane.Doe@gmail.com, sam@partner.example",
+    },
+    current,
+    mixed.database,
+  );
+
+  assert.deepEqual(result.allowedEmailDomains, ["acme.co.uk", "acme.com"]);
+  assert.deepEqual(result.allowedEmails, [
+    "jane.doe@gmail.com",
+    "sam@partner.example",
+  ]);
+  // Both lists reach the row.
+  assert.ok(mixed.saved.values);
+  assert.ok(
+    mixed.saved.values.some(
+      (value) =>
+        Array.isArray(value) && value.join() === result.allowedEmails.join(),
+    ),
+  );
+
+  const addressesOnly = fakeDatabase();
+  const alone = await updateOrganizationSettings(
+    { ...form, signupAllowList: "jane.doe@gmail.com" },
+    current,
+    addressesOnly.database,
+  );
+
+  // Taking the domain out of the list takes it out of the rule.
+  assert.deepEqual(alone.allowedEmailDomains, []);
+  assert.deepEqual(alone.allowedEmails, ["jane.doe@gmail.com"]);
+});
+
+test("a public mailbox provider is refused as a whole domain", async () => {
+  const current = resolveSettings(stored, {});
+
+  for (const signupAllowList of [
+    "*@gmail.com",
+    "*@acme.com, yahoo.co.id",
+    "@Outlook.com, jane.doe@gmail.com",
+    "*@gmail.com, *@yahoo.com",
+  ]) {
+    const refused = fakeDatabase();
+
+    await assert.rejects(
+      updateOrganizationSettings(
+        { ...form, signupAllowList },
+        current,
+        refused.database,
+      ),
+      (error: unknown) => {
+        assert.ok(error instanceof OrganizationSettingsError);
+        assert.deepEqual(Object.keys(error.fieldErrors), ["signupAllowList"]);
+        assert.match(
+          error.fieldErrors.signupAllowList ?? "",
+          /can't be allowed as (a whole domain|whole domains)\./,
+        );
+
+        return true;
+      },
+    );
+    assert.equal(refused.saved.values, null);
+  }
+
+  // One address at such a provider is what the list is for.
+  const accepted = fakeDatabase();
+  const result = await updateOrganizationSettings(
+    { ...form, signupAllowList: "*@acme.com, jane.doe@gmail.com" },
+    current,
+    accepted.database,
+  );
+
+  assert.deepEqual(result.allowedEmails, ["jane.doe@gmail.com"]);
+});
+
+test("a change to who may sign up is listed in the audit trail", () => {
+  const changes = diffSettings(stored, {
+    ...stored,
+    allowedEmails: ["jane.doe@gmail.com"],
+  });
+
+  assert.deepEqual(changes, {
+    allowedEmails: { from: [], to: ["jane.doe@gmail.com"] },
+  });
 });
 
 test("the brand color is stored as #rrggbb however it was typed, and empty clears it", async () => {

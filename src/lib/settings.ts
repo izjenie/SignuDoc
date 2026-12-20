@@ -26,6 +26,11 @@ import { getEnv, isHostedMode, type EnvSource } from "./utils/env.ts";
 /** What is stored. Null means "not set". */
 export type AppSettings = {
   allowedEmailDomains: string[];
+  /**
+   * Single addresses that may create an account, lowercased, alongside
+   * everyone at the domains above. See signup-policy.ts.
+   */
+  allowedEmails: string[];
   /** The install's own color as "#rrggbb", or null for the default. */
   brandColor: string | null;
   /**
@@ -109,6 +114,7 @@ export type SetupRequiredDecision = {
 
 type AppSettingsRow = {
   allowed_email_domains: string[] | null;
+  allowed_emails: string[] | null;
   brand_color: string | null;
   consent_disclosure: string | null;
   email_ready_at: number | null;
@@ -153,6 +159,7 @@ const LATER_SETTINGS_COLUMNS = [
   ["require_two_factor"], // 20261117090000_sign_in_security
   ["session_idle_minutes", "session_max_hours"], // 20261117100000_session_controls
   ["consent_disclosure"], // 20261119130000_consent_disclosure
+  ["allowed_emails"], // 20261220100000_allowed_emails
   ["emeterai_mode"], // 20261220130000_emeterai_mode
 ] as const;
 
@@ -177,6 +184,7 @@ const SETTINGS_COLUMNS = settingsColumnsAfter(LATER_SETTINGS_COLUMNS.length);
 // until someone decides otherwise.
 const UNSET_SETTINGS: AppSettings = {
   allowedEmailDomains: [],
+  allowedEmails: [],
   brandColor: null,
   consentDisclosure: null,
   emailReadyAt: null,
@@ -257,6 +265,7 @@ function readErrorCode(error: unknown): unknown {
 function mapSettingsRow(row: StoredSettingsRow): AppSettings {
   return {
     allowedEmailDomains: row.allowed_email_domains ?? [],
+    allowedEmails: row.allowed_emails ?? [],
     brandColor: row.brand_color ?? null,
     consentDisclosure: row.consent_disclosure ?? null,
     emailReadyAt: row.email_ready_at,
@@ -374,6 +383,7 @@ export async function getBranding(
 export function toSignupPolicy(settings: AppSettings): SignupPolicy {
   return {
     allowedEmailDomains: settings.allowedEmailDomains,
+    allowedEmails: settings.allowedEmails,
     signupMode: settings.signupMode,
   };
 }
@@ -444,11 +454,12 @@ async function saveSettingsLocked(
         session_idle_minutes,
         session_max_hours,
         consent_disclosure,
+        allowed_emails,
         emeterai_mode,
         created_at,
         updated_at
       )
-      values (true, $1, $2, $3, $4, $5, $6, $7, $8, $9, $11, $12, $13, $14, $15, $16, $17, $18, $10, $10)
+      values (true, $1, $2, $3, $4, $5, $6, $7, $8, $9, $11, $12, $13, $14, $15, $16, $17, $18, $19, $10, $10)
       on conflict (id) do update set
         allowed_email_domains = excluded.allowed_email_domains,
         email_ready_at = excluded.email_ready_at,
@@ -466,6 +477,7 @@ async function saveSettingsLocked(
         session_idle_minutes = excluded.session_idle_minutes,
         session_max_hours = excluded.session_max_hours,
         consent_disclosure = excluded.consent_disclosure,
+        allowed_emails = excluded.allowed_emails,
         emeterai_mode = excluded.emeterai_mode,
         updated_at = excluded.updated_at
       returning ${SETTINGS_COLUMNS}
@@ -488,6 +500,7 @@ async function saveSettingsLocked(
       next.sessionIdleMinutes,
       next.sessionMaxHours,
       next.consentDisclosure,
+      next.allowedEmails,
       next.emeteraiMode,
     ],
   );
