@@ -21,6 +21,7 @@ import {
 } from "./services/emeterai/placement.ts";
 import {
   deleteEmeteraiPlacement,
+  EMETERAI_ATTEMPT_LEASE_SECONDS,
   getEmeteraiPlacement,
   saveEmeteraiPlacement,
   type EmeteraiPlacementRecord,
@@ -234,4 +235,104 @@ export async function clearDraftEmeteraiPlacement(
 
     await deleteEmeteraiPlacement(envelopeId, tx);
   }, database);
+}
+
+/** How an envelope's e-Meterai stands, for the envelope's page. */
+export type EmeteraiEnvelopeStatus = {
+  documentTypeName: string;
+  /** Why the last try failed, when the state is "failed". */
+  error: string | null;
+  mode: EmeteraiMode;
+  page: number;
+  /**
+   * A serial number is already taken from the quota for this document,
+   * though it is not affixed yet. Trying again uses the same one.
+   */
+  serialReserved: boolean;
+  /** Peruri's serial number, once the document carries it. */
+  serialNumber: string | null;
+  stampedAt: number | null;
+  /**
+   * - waiting: goes on once everyone has signed;
+   * - affixing: a try is under way;
+   * - failed: the last try failed, and the sender can try again;
+   * - affixed: on the document;
+   * - skipped: the sender finished the envelope without it.
+   */
+  state: "affixed" | "affixing" | "failed" | "skipped" | "waiting";
+};
+
+/**
+ * How the e-Meterai of an envelope that was sent stands, or null when the
+ * envelope went out without one (or ended before it was affixed).
+ */
+export async function getEmeteraiStatusForEnvelope(
+  envelope: { id: string; status: string },
+  {
+    database = getDb(),
+    now = Math.floor(Date.now() / 1000),
+  }: { database?: DbExecutor; now?: number } = {},
+): Promise<EmeteraiEnvelopeStatus | null> {
+  if (envelope.status === "draft") {
+    return null;
+  }
+
+  const placement = await getEmeteraiPlacement(envelope.id, database);
+
+  if (!placement || !placement.mode) {
+    return null;
+  }
+
+  const base = {
+    documentTypeName: placement.documentTypeName,
+    error: null,
+    mode: placement.mode,
+    page: placement.page,
+    serialNumber: null,
+    serialReserved: false,
+    stampedAt: null,
+  };
+
+  if (placement.stampedAt !== null) {
+    return {
+      ...base,
+      serialNumber: placement.serialNumber,
+      stampedAt: placement.stampedAt,
+      state: "affixed",
+    };
+  }
+
+  if (placement.skippedAt !== null) {
+    return { ...base, state: "skipped" };
+  }
+
+  if (placement.mode === "before") {
+    // Affixed when the envelope is sent, or the envelope is not sent.
+    return null;
+  }
+
+  if (envelope.status === "sent") {
+    return { ...base, state: "waiting" };
+  }
+
+  if (envelope.status !== "completed") {
+    // Declined, voided or expired: there is no signed document to put it on.
+    return null;
+  }
+
+  if (
+    placement.attemptStartedAt !== null &&
+    placement.attemptStartedAt > now - EMETERAI_ATTEMPT_LEASE_SECONDS
+  ) {
+    return { ...base, state: "affixing" };
+  }
+
+  return {
+    ...base,
+    error:
+      placement.lastError ??
+      "The last try to affix the e-Meterai did not finish.",
+    serialReserved: placement.serialNumber !== null,
+    state: "failed",
+  };
 }

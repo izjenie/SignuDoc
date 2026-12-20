@@ -1190,6 +1190,13 @@ export function SigningLiveShell({
                           ))
                         : null}
 
+                      {isDocumentReady &&
+                      record.emeteraiPlaceholder?.page === activePage ? (
+                        <EmeteraiPlaceholderBox
+                          placeholder={record.emeteraiPlaceholder}
+                        />
+                      ) : null}
+
                       {isDocumentReady
                         ? pageCurrentFields.map((field) => (
                             <CurrentSignerField
@@ -1969,6 +1976,39 @@ function CurrentSignerField({
         </svg>
       ) : null}
     </button>
+  );
+}
+
+/**
+ * Where the e-Meterai goes once everyone has signed. It is a note on the
+ * page for the signer and is made to look like one: nothing here imitates
+ * an e-Meterai, and it is never part of the document.
+ */
+function EmeteraiPlaceholderBox({
+  placeholder,
+}: {
+  placeholder: NonNullable<SigningPayload["emeteraiPlaceholder"]>;
+}) {
+  return (
+    <div
+      aria-label="Place for the e-Meterai, which is affixed after everyone has signed"
+      className="pointer-events-none absolute z-1 flex flex-col items-center justify-center gap-0.5 overflow-hidden rounded-md border border-dashed border-(--warning) bg-[rgba(138,83,0,0.08)] p-1 text-center"
+      data-testid="emeterai-placeholder"
+      role="note"
+      style={{
+        height: `${placeholder.height * 100}%`,
+        left: `${placeholder.x * 100}%`,
+        top: `${placeholder.y * 100}%`,
+        width: `${placeholder.width * 100}%`,
+      }}
+    >
+      <span className="text-[0.625rem] leading-tight font-semibold text-(--warning)">
+        e-Meterai goes here
+      </span>
+      <span className="text-[0.5625rem] leading-tight text-(--secondary)">
+        after everyone has signed
+      </span>
+    </div>
   );
 }
 

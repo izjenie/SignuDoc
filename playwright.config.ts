@@ -26,6 +26,15 @@ export const e2eSetupToken = "e2e-setup-token";
 // A stand-in for eID Easy, so the test can sign with a qualified
 // certificate in the signer's own name without the real service.
 const providerPort = Number(process.env.E2E_PROVIDER_PORT ?? port + 1);
+// A stand-in for Peruri's e-Meterai service: no test can reach Peruri or
+// use a real e-Meterai. The account is made up.
+const peruriPort = Number(process.env.E2E_PERURI_PORT ?? port + 2);
+const peruriAccount = {
+  password: "e2e-not-a-real-password",
+  user: "e2e@example.test",
+};
+
+export const e2ePeruriUrl = `http://127.0.0.1:${String(peruriPort)}`;
 
 export default defineConfig({
   expect: { timeout: 20_000 },
@@ -65,15 +74,14 @@ export default defineConfig({
         EIDEASY_CLIENT_ID: "test-client",
         EIDEASY_SECRET: "test-secret",
         EMAIL_DRIVER: "capture",
-        // e-Meterai is on, so the editor offers it. The account is made up
-        // and the service's addresses point at this machine, so no test can
-        // reach Peruri or spend a real meterai.
-        EMETERAI_BASE_BACKEND: `http://127.0.0.1:${String(providerPort)}/emeterai/backend`,
-        EMETERAI_BASE_FILEUPLOAD: `http://127.0.0.1:${String(providerPort)}/emeterai/fileupload`,
-        EMETERAI_BASE_STAMP: `http://127.0.0.1:${String(providerPort)}/emeterai/stamp`,
-        EMETERAI_BASE_STAMPV2: `http://127.0.0.1:${String(providerPort)}/emeterai/stampv2`,
-        EMETERAI_PASSWORD: "e2e-not-a-real-password",
-        EMETERAI_USER: "e2e@example.test",
+        // e-Meterai is on, with every one of the service's addresses
+        // pointed at the stand-in on this machine.
+        EMETERAI_BASE_BACKEND: `${e2ePeruriUrl}/backend`,
+        EMETERAI_BASE_FILEUPLOAD: `${e2ePeruriUrl}/fileupload`,
+        EMETERAI_BASE_STAMP: `${e2ePeruriUrl}/stamp`,
+        EMETERAI_BASE_STAMPV2: `${e2ePeruriUrl}/stampv2`,
+        EMETERAI_PASSWORD: peruriAccount.password,
+        EMETERAI_USER: peruriAccount.user,
         NEXT_TELEMETRY_DISABLED: "1",
         // The breach check calls an outside service; the test must not.
         PASSWORD_BREACH_CHECK: "off",
@@ -105,6 +113,18 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 60_000,
       url: `http://127.0.0.1:${String(providerPort)}/health`,
+    },
+    {
+      command:
+        "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON e2e/support/peruri-stand-in.ts",
+      env: {
+        E2E_PERURI_PASSWORD: peruriAccount.password,
+        E2E_PERURI_PORT: String(peruriPort),
+        E2E_PERURI_USER: peruriAccount.user,
+      },
+      reuseExistingServer: false,
+      timeout: 60_000,
+      url: `${e2ePeruriUrl}/health`,
     },
   ],
   workers: 1,

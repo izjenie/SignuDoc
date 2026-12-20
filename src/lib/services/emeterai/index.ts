@@ -63,9 +63,28 @@ export type StampDocumentRequest = {
   /** `nilaidoc`: stamp-duty value, e.g. "10000". */
   documentValue: string;
   filename: string;
+  /**
+   * Called as soon as Peruri has made the serial number, before stamping.
+   * Making it uses one e-Meterai from the quota, so the caller should keep
+   * it: a later try can then carry on from it with `resume`.
+   */
+  onSerialNumber?: (serial: StampSerial) => Promise<void> | void;
   pdf: Uint8Array;
   /** Shown on the certificate; defaults to the document type name. */
   reason?: string;
+  /**
+   * A serial number an earlier try made for this same document. The upload
+   * and the serial-number call are skipped, so no second e-Meterai is used.
+   */
+  resume?: StampSerial;
+};
+
+/** A serial number, with what Peruri needs to stamp with it. */
+export type StampSerial = {
+  /** Peruri's id for the uploaded file. */
+  idFile: string;
+  qrFilename: string;
+  serialNumber: string;
 };
 
 export type StampDocumentResult = {
@@ -84,27 +103,36 @@ export async function stampDocument(
   request: StampDocumentRequest,
 ): Promise<StampDocumentResult> {
   const { token } = await client.login();
+  let serial = request.resume;
 
-  const uploaded = await client.uploadDoc(token, {
-    bytes: request.pdf,
-    filename: request.filename,
-  });
+  if (!serial) {
+    const uploaded = await client.uploadDoc(token, {
+      bytes: request.pdf,
+      filename: request.filename,
+    });
+    const generated = await client.generateSerialNumber(token, {
+      documentDate: request.documentDate,
+      documentNumber: request.documentNumber,
+      documentType: request.documentType,
+      documentValue: request.documentValue,
+      idFile: uploaded.idFile,
+      name: uploaded.name,
+    });
 
-  const serial = await client.generateSerialNumber(token, {
-    documentDate: request.documentDate,
-    documentNumber: request.documentNumber,
-    documentType: request.documentType,
-    documentValue: request.documentValue,
-    idFile: uploaded.idFile,
-    name: uploaded.name,
-  });
+    serial = {
+      idFile: uploaded.idFile,
+      qrFilename: generated.qrFilename,
+      serialNumber: generated.serialNumber,
+    };
+    await request.onSerialNumber?.(serial);
+  }
 
-  const paths = buildStampPaths(uploaded.idFile, serial.qrFilename);
+  const paths = buildStampPaths(serial.idFile, serial.qrFilename);
 
   const { urlFile } = await client.stamp(token, {
     box: request.box,
     destPath: paths.destPath,
-    idFile: uploaded.idFile,
+    idFile: serial.idFile,
     qrPath: paths.qrPath,
     reason: request.reason ?? "Pembubuhan e-Meterai",
     serialNumber: serial.serialNumber,

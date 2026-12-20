@@ -71,6 +71,11 @@ import {
   type EmailService,
 } from "./services/email.ts";
 import { withUserEmailLegalFooter } from "./services/email-legal-footer.ts";
+import type { FetchLike } from "./services/emeterai/client.ts";
+import {
+  getEmeteraiPlacement,
+  skipEmeterai,
+} from "./services/emeterai/store.ts";
 import { hashOpaqueToken } from "./services/opaque-tokens.ts";
 import {
   finalizeEnvelope,
@@ -87,6 +92,7 @@ import {
   buildEnvelopeCertificateKey,
   buildEnvelopeSignedPdfKey,
   buildSignatureImageKey,
+  getRecipientCertificateKey,
 } from "./services/storage-keys.ts";
 import {
   createStorageService,
@@ -97,7 +103,11 @@ import {
   RECIPIENT_DOWNLOAD_LINK_TTL_SECONDS,
   type FieldType,
 } from "./types/domain.ts";
-import { getEnv } from "./utils/env.ts";
+import { getEnv, type EnvSource } from "./utils/env.ts";
+import {
+  affixEmeteraiToCompletedEnvelope,
+  type EmeteraiAffixOutcome,
+} from "./emeterai-affix.ts";
 import { escapeHtml } from "./utils/html.ts";
 import {
   isEnvelopeExpired,
@@ -270,9 +280,14 @@ export type ProviderSignatureCompletion = {
   submittedAt: number;
 };
 
+/** Where the e-Meterai account is read from, and how Peruri is reached. */
+export type EmeteraiDeps = { env?: EnvSource; fetch?: FetchLike };
+
 type SubmitSigningOptions = {
   database?: DbPool;
   emailService?: EmailService;
+  /** Replaced in tests: the e-Meterai account, and how Peruri is reached. */
+  emeterai?: EmeteraiDeps;
   /** Set when a signing provider signed: see provider-signing.ts. */
   providerSignature?: ProviderSignatureCompletion;
   requestMeta?: SigningRequestMeta;
@@ -2161,11 +2176,23 @@ export async function getSigningPayloadForToken(
       })),
   );
 
+  const emeterai = await getEmeteraiPlacement(context.envelope.id, database);
+
   return signingPayloadSchema.parse({
     consentUrl: getSigningConsentUrl(token),
     fieldFitUrl: getSigningFieldFitUrl(token),
     consentedAt: checkState.consentedAt,
     currentSignerFields,
+    emeteraiPlaceholder:
+      emeterai?.mode === "placeholder" && emeterai.stampedAt === null
+        ? {
+            height: emeterai.height,
+            page: emeterai.page,
+            width: emeterai.width,
+            x: emeterai.x,
+            y: emeterai.y,
+          }
+        : null,
     disclosure: {
       sections: disclosure.sections,
       statement: CONSENT_STATEMENT,
@@ -2735,6 +2762,7 @@ async function submitSigningOnce(
   {
     database = getDb(),
     emailService: givenEmailService,
+    emeterai: emeteraiDeps,
     providerSignature,
     requestMeta = {},
     storageService: givenStorageService,
@@ -3412,25 +3440,62 @@ async function submitSigningOnce(
       throw error;
     }
 
-    try {
-      await sendCompletionEmails({
-        attachments: {
-          recipientCertificate: finalArtifacts.recipientCertificate.body,
-          signedPdf: finalArtifacts.signedPdf.body,
-        },
+    // The e-Meterai, when it goes on after everyone has signed. Done here,
+    // after the signature is saved and outside any transaction: nobody's
+    // signature waits on Peruri, or is lost when Peruri fails.
+    const emeterai = await affixEmeteraiToCompletedEnvelope(
+      {
         copyRecipients,
-        database,
-        emailService,
-        envelopeId: context.envelope.id,
-        envelopeTitle: context.envelope.title,
-        sender: context.sender,
+        // As finalizeEnvelope showed it on the certificates.
+        envelope: {
+          ...context.envelope,
+          completedAt: finalArtifacts.generatedAt,
+          status: "completed",
+          updatedAt: finalArtifacts.generatedAt,
+        },
         signers: completedSigners,
-      });
-    } catch (error) {
+      },
+      { ...emeteraiDeps, database, seal, storageService },
+    ).catch((error: unknown): EmeteraiAffixOutcome => {
       console.error(
-        `Failed to send completion emails for envelope ${context.envelope.id}:`,
+        `Failed to affix the e-Meterai for envelope ${context.envelope.id}:`,
         error,
       );
+
+      return { code: null, message: "", status: "failed" };
+    });
+
+    // Without its e-Meterai the document is not the finished one yet. The
+    // completion emails carry the finished document, so they wait until
+    // the sender has the e-Meterai affixed, or finishes without it.
+    if (emeterai.status !== "failed" && emeterai.status !== "busy") {
+      try {
+        await sendCompletionEmails({
+          attachments:
+            emeterai.status === "affixed"
+              ? {
+                  recipientCertificate: emeterai.recipientCertificate,
+                  signedPdf: emeterai.signedPdf,
+                }
+              : {
+                  recipientCertificate:
+                    finalArtifacts.recipientCertificate.body,
+                  signedPdf: finalArtifacts.signedPdf.body,
+                },
+          copyRecipients,
+          database,
+          emailService,
+          envelopeId: context.envelope.id,
+          envelopeTitle: context.envelope.title,
+          sender: context.sender,
+          signers: completedSigners,
+        });
+      } catch (error) {
+        console.error(
+          `Failed to send completion emails for envelope ${context.envelope.id}:`,
+          error,
+        );
+      }
     }
 
     return signingSubmitResponseSchema.parse({
@@ -3883,4 +3948,174 @@ export async function getSigningDocumentForToken(
   const storageService = createStorageService();
 
   return storageService.getObject(context.envelope.sourcePdfKey);
+}
+
+export type EmeteraiSenderOptions = {
+  database?: DbPool;
+  emailService?: EmailService;
+  emeterai?: EmeteraiDeps;
+  requestMeta?: SigningRequestMeta;
+  storageService?: StorageService;
+};
+
+/** A completed envelope of this user's, as the completion emails need it. */
+async function loadCompletedEnvelopeForSender(
+  userId: string,
+  envelopeId: string,
+  database: DbPool,
+) {
+  const row = await getEnvelopeRow(envelopeId, database);
+
+  if (!row || row.userId !== userId) {
+    throw new SigningMutationError("Envelope not found.", 404);
+  }
+
+  if (row.status !== "completed") {
+    throw new SigningMutationError(
+      "The e-Meterai is affixed once everyone has signed.",
+      409,
+    );
+  }
+
+  const sender = await getSenderRow(row.userId, database);
+
+  if (!sender) {
+    throw new SigningMutationError("Envelope not found.", 404);
+  }
+
+  return {
+    copyRecipients: await listCopyRecipientRows(envelopeId, database),
+    envelope: mapEnvelopeRow(row),
+    sender,
+    signers: (await listSignerRows(envelopeId, database)).map(mapSignerRow),
+  };
+}
+
+/**
+ * The sender tries again to have the e-Meterai affixed to an envelope
+ * everyone has signed, after the try made when the last signer signed
+ * failed. When it works, the completion emails that were held back go out
+ * with the finished document.
+ */
+export async function retryEmeteraiForEnvelope(
+  userId: string,
+  envelopeId: string,
+  {
+    database = getDb(),
+    emailService = createLazyEmailService(),
+    emeterai,
+    storageService = createStorageService(),
+  }: EmeteraiSenderOptions = {},
+): Promise<EmeteraiAffixOutcome> {
+  const records = await loadCompletedEnvelopeForSender(
+    userId,
+    envelopeId,
+    database,
+  );
+  const outcome = await affixEmeteraiToCompletedEnvelope(
+    {
+      copyRecipients: records.copyRecipients,
+      envelope: records.envelope,
+      signers: records.signers,
+    },
+    { ...emeterai, database, storageService },
+  );
+
+  if (outcome.status === "affixed") {
+    try {
+      await sendCompletionEmails({
+        attachments: {
+          recipientCertificate: outcome.recipientCertificate,
+          signedPdf: outcome.signedPdf,
+        },
+        copyRecipients: records.copyRecipients,
+        database,
+        emailService,
+        envelopeId,
+        envelopeTitle: records.envelope.title,
+        sender: records.sender,
+        signers: records.signers,
+      });
+    } catch (error) {
+      console.error(
+        `Failed to send completion emails for envelope ${envelopeId}:`,
+        error,
+      );
+    }
+  }
+
+  return outcome;
+}
+
+/**
+ * The sender gives up on an e-Meterai that could not be affixed: the
+ * signed document stays as it is, and the completion emails that were held
+ * back go out with it.
+ */
+export async function finishEnvelopeWithoutEmeterai(
+  userId: string,
+  envelopeId: string,
+  {
+    database = getDb(),
+    emailService = createLazyEmailService(),
+    requestMeta = {},
+    storageService = createStorageService(),
+  }: EmeteraiSenderOptions = {},
+): Promise<void> {
+  const records = await loadCompletedEnvelopeForSender(
+    userId,
+    envelopeId,
+    database,
+  );
+
+  if (!(await skipEmeterai(envelopeId, database))) {
+    throw new SigningMutationError(
+      "There is no e-Meterai waiting on this envelope, or it is being affixed right now.",
+      409,
+    );
+  }
+
+  await recordAuditEvent(
+    {
+      actorEmail: records.sender.email,
+      actorType: "sender",
+      envelopeId,
+      event: "emeterai_skipped",
+      ipAddress: requestMeta.ipAddress ?? null,
+      userAgent: requestMeta.userAgent ?? null,
+    },
+    database,
+  );
+
+  const { evidenceKey, signedPdfKey } = records.envelope;
+
+  if (!signedPdfKey || !evidenceKey) {
+    return;
+  }
+
+  try {
+    const [signedPdf, recipientCertificate] = await Promise.all([
+      storageService.getObject(signedPdfKey),
+      storageService.getObject(getRecipientCertificateKey(evidenceKey)),
+    ]);
+
+    await sendCompletionEmails({
+      attachments: {
+        recipientCertificate: recipientCertificate.body,
+        signedPdf: signedPdf.body,
+      },
+      copyRecipients: records.copyRecipients,
+      database,
+      emailService,
+      envelopeId,
+      envelopeTitle: records.envelope.title,
+      sender: records.sender,
+      signers: records.signers,
+    });
+  } catch (error) {
+    console.error(
+      `Failed to send completion emails for envelope ${envelopeId}:`,
+      error,
+    );
+  }
 }

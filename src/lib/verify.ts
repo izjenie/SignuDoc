@@ -113,6 +113,15 @@ export async function verifyDocumentHash(
       WHERE e.signed_pdf_sha256 = $1
          OR e.evidence_sha256 = $1
          OR e.recipient_evidence_sha256 = $1
+         -- A copy of the signed PDF taken before its e-Meterai was affixed
+         -- is still this envelope's signed document.
+         OR e.id = (
+           SELECT m.envelope_id
+           FROM envelope_emeterai m
+           WHERE m.unstamped_pdf_sha256 = $1
+             AND m.stamped_at IS NOT NULL
+           LIMIT 1
+         )
       LIMIT 1
     `,
     [normalizedSha256],
@@ -126,7 +135,11 @@ export async function verifyDocumentHash(
       fileKind:
         row.signedPdfSha256 === normalizedSha256
           ? "signed-document"
-          : "certificate",
+          : row.evidenceSha256 === normalizedSha256 ||
+              row.recipientEvidenceSha256 === normalizedSha256
+            ? "certificate"
+            : // Its hash before the e-Meterai was affixed.
+              "signed-document",
       finishedAt: row.completedAt ?? row.declinedAt ?? row.voidedAt,
       match: true,
       signerCount: row.signerCount,

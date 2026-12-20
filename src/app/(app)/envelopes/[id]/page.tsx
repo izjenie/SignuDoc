@@ -9,6 +9,10 @@ import {
   formatEnvelopeOwner,
   resolveEnvelopeViewerAccess,
 } from "@/lib/envelope-access";
+import {
+  getEmeteraiStatusForEnvelope,
+  type EmeteraiEnvelopeStatus,
+} from "@/lib/emeterai-placement";
 import { getScheduledEnvelopeDeletion } from "@/lib/envelope-deletion";
 import { getEnvelopeDetailDataForUser } from "@/lib/envelopes";
 
@@ -37,6 +41,7 @@ export default async function EnvelopeDetailPage({
   let ownerLabel: string | undefined;
   let ownerListView: "all" | "team" = "all";
   let scheduledDeletion: EnvelopeDeletionNotice | undefined;
+  let emeterai: EmeteraiEnvelopeStatus | null = null;
 
   try {
     const session = await getAuthSession();
@@ -60,6 +65,13 @@ export default async function EnvelopeDetailPage({
     // for a teammate.
     ownerListView = canDeleteFinished ? "all" : "team";
 
+    emeterai = detailRecord
+      ? await getEmeteraiStatusForEnvelope(
+          { id, status: detailRecord.status },
+          { database: getDb() },
+        )
+      : null;
+
     const scheduled = detailRecord
       ? await getScheduledEnvelopeDeletion(id, getDb())
       : null;
@@ -81,6 +93,7 @@ export default async function EnvelopeDetailPage({
   return (
     <EnvelopeDetailShell
       canDeleteFinished={canDeleteFinished}
+      emeterai={emeterai}
       envelopeId={id}
       initialState={initialState}
       key={id}

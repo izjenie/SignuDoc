@@ -1922,7 +1922,13 @@ function buildAuditLines(input: {
   for (const event of auditEvents) {
     const actorLabel = describeAuditActor(event);
     const eventLabel =
-      event.event === "signer_corrected" ? "Signer corrected" : event.event;
+      event.event === "signer_corrected"
+        ? "Signer corrected"
+        : event.event === "emeterai_affixed"
+          ? "e-Meterai affixed"
+          : event.event === "emeterai_skipped"
+            ? "Finished without e-Meterai"
+            : event.event;
 
     pushParagraph(
       `${formatAuditTimestamp(event.createdAt)} | ${eventLabel} | ${actorLabel}`,
@@ -2241,6 +2247,22 @@ function describeEventEvidence(event: AuditEventRecord): string[] {
 
   if (event.event === "signer_corrected") {
     details.push(describeSignerCorrectedEvent(metadata));
+  }
+
+  if (event.event === "emeterai_affixed") {
+    if (typeof metadata.serialNumber === "string") {
+      details.push(`serial number ${metadata.serialNumber}`);
+    }
+
+    if (typeof metadata.documentTypeName === "string") {
+      details.push(`document type: ${metadata.documentTypeName}`);
+    }
+
+    if (typeof metadata.unstampedPdfSha256 === "string") {
+      details.push(
+        `signed PDF before the e-Meterai, SHA-256 ${metadata.unstampedPdfSha256}`,
+      );
+    }
   }
 
   if (event.event === "verified" && typeof metadata.method === "string") {

@@ -143,6 +143,44 @@ export function buildEnvelopeCertificateKey(
   );
 }
 
+const EMETERAI_ROOT_SEGMENT = "emeterai";
+
+/**
+ * The signed PDF once the e-Meterai is on it. It has a key of its own,
+ * apart from the one made when the last signer signed: it is stored first
+ * and the envelope pointed at it after, so the envelope never points at a
+ * file that is half the old one and half the new.
+ */
+export function buildEnvelopeStampedPdfKey(
+  input: EnvelopeStorageIdentity,
+): string {
+  return path.posix.join(
+    buildEnvelopePrefix(input),
+    EMETERAI_ROOT_SEGMENT,
+    "final.pdf",
+  );
+}
+
+/**
+ * A certificate made again for the signed PDF with the e-Meterai on it.
+ * The file names are the usual ones, so the recipients' certificate is
+ * still found from the internal one's key.
+ */
+export function buildEnvelopeStampedCertificateKey(
+  input: EnvelopeStorageIdentity & {
+    audience: CertificateAudience;
+  },
+): string {
+  return path.posix.join(
+    buildEnvelopePrefix(input),
+    EMETERAI_ROOT_SEGMENT,
+    CERTIFICATE_ROOT_SEGMENT,
+    input.audience === "internal"
+      ? INTERNAL_CERTIFICATE_FILE_NAME
+      : RECIPIENT_CERTIFICATE_FILE_NAME,
+  );
+}
+
 /**
  * A drawn signature, under a key of its own for each submission: of two
  * submissions by the same signer at once, the one that fails then deletes
