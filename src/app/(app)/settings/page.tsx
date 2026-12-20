@@ -5,6 +5,7 @@ import { isAdminUser } from "@/lib/auth/admin";
 import { accountClosureBlock } from "@/lib/account";
 import { getAuthSession } from "@/lib/auth/server";
 import { readSsoConfig } from "@/lib/auth/sso";
+import { toEmeteraiSettingsView } from "@/lib/emeterai-settings";
 import { toOrganizationSettingsView } from "@/lib/organization-settings";
 import {
   getSettings,
@@ -24,6 +25,9 @@ export default async function SettingsPage() {
       session ? userHasPassword(session.user.id) : false,
     ]);
   const sso = readSsoConfig();
+  // Read fresh, not from the short-lived cache, so the forms never show a
+  // value that was just replaced.
+  const storedSettings = isAdmin ? await readStoredSettings() : null;
 
   return (
     <div className="space-y-8">
@@ -42,10 +46,9 @@ export default async function SettingsPage() {
       />
       {isAdmin ? (
         <OrganizationSettings
-          // Read fresh, not from the short-lived cache, so the form never
-          // shows a value that was just replaced.
+          emeterai={toEmeteraiSettingsView(storedSettings)}
           initialSettings={toOrganizationSettingsView(
-            resolveSettings(await readStoredSettings()),
+            resolveSettings(storedSettings),
           )}
         />
       ) : null}

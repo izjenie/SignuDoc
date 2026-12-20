@@ -5,6 +5,7 @@ import {
   type DbExecutor,
   type DbPool,
 } from "./db/connection.ts";
+import { resolveEmeteraiMode } from "./emeterai-settings.ts";
 import {
   readEmeteraiConfig,
   type EmeteraiMode,
@@ -24,6 +25,7 @@ import {
   saveEmeteraiPlacement,
   type EmeteraiPlacementRecord,
 } from "./services/emeterai/store.ts";
+import { readStoredSettings } from "./settings.ts";
 import type { EnvSource } from "./utils/env.ts";
 
 // What the sender does with a draft's e-Meterai: see it, place it, move it,
@@ -83,9 +85,7 @@ export async function getEmeteraiEditorStateForUser(
     env = process.env,
   }: { database?: DbExecutor; env?: EnvSource } = {},
 ): Promise<EmeteraiEditorState | null> {
-  const config = readEmeteraiConfig(env);
-
-  if (!config) {
+  if (!readEmeteraiConfig(env)) {
     return null;
   }
 
@@ -103,7 +103,7 @@ export async function getEmeteraiEditorStateForUser(
 
   return {
     documentTypes: EMETERAI_DOCUMENT_TYPES,
-    mode: config.mode,
+    mode: resolveEmeteraiMode(await readStoredSettings(database), env),
     placement: record ? toView(record) : null,
   };
 }

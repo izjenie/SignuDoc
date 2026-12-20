@@ -68,6 +68,24 @@ function parseMode(value: string | undefined): EmeteraiMode {
     : DEFAULT_EMETERAI_MODE;
 }
 
+/** True for one of the three modes. */
+export function isEmeteraiMode(value: unknown): value is EmeteraiMode {
+  return (
+    typeof value === "string" &&
+    (EMETERAI_MODES as readonly string[]).includes(value)
+  );
+}
+
+/**
+ * The mode an install starts with, before an administrator chooses one in
+ * Settings: EMETERAI_MODE, or "after".
+ */
+export function readDefaultEmeteraiMode(
+  env: EnvSource = process.env,
+): EmeteraiMode {
+  return parseMode(readEnv(env, "EMETERAI_MODE"));
+}
+
 function baseUrlsFor(
   environment: EmeteraiEnvironment,
   env: EnvSource,

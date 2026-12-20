@@ -138,3 +138,56 @@ test("the sender places the e-Meterai, moves it, picks its document type and tak
   await expect(placed).toHaveCount(0);
   await expect(tool).toContainText("Place");
 });
+
+test("an administrator chooses when the e-Meterai is affixed, and the editor says so", async ({
+  page,
+}, testInfo) => {
+  await signInAsAdministrator(page);
+  await page.goto("/settings");
+
+  const panel = page.locator("#emeterai");
+  const after = panel.getByRole("radio", {
+    name: /^After everyone has signed/,
+  });
+  const placeholder = panel.getByRole("radio", {
+    name: /^A marked placeholder while signing/,
+  });
+
+  // The account in use is shown, and that it is Peruri's test service.
+  await expect(panel.getByText("e2e@example.test")).toBeVisible();
+  await expect(panel.getByText("Staging", { exact: true })).toBeVisible();
+  await expect(after).toBeChecked();
+
+  await placeholder.check();
+  await expect(panel.getByText(/^Saved\./)).toBeVisible();
+  await page.reload();
+  await expect(placeholder).toBeChecked();
+
+  // A sender placing the e-Meterai is told what will happen.
+  const pdfPath = await writeSamplePdf(testInfo.outputPath("mode.pdf"));
+
+  await page.goto("/envelopes/new");
+  await page.getByLabel("Envelope title").fill("Mode e-Meterai");
+  await page.getByLabel("Upload PDF").setInputFiles(pdfPath);
+  await page.getByRole("button", { name: "Next ->" }).click();
+  await expect(page).toHaveURL(/\/envelopes\/[^/]+\/signers$/);
+  await page.getByLabel("Signer 1 name").fill("Mira Meterai");
+  await page.getByLabel("Signer 1 email").fill("mira.meterai@example.com");
+  await page.getByRole("button", { name: "Next →" }).click();
+  await expect(page).toHaveURL(/\/prepare$/);
+  await expect(
+    page.getByRole("img", { name: "Rendered PDF page 1" }),
+  ).toBeVisible();
+  await page.getByRole("button", { exact: true, name: "e-Meterai" }).click();
+  await page.getByLabel("Place the e-Meterai on page 1").click();
+  await expect(
+    page
+      .getByRole("region", { name: "e-Meterai settings" })
+      .getByText(/Signers see a marked placeholder here/),
+  ).toBeVisible();
+
+  // Back to the default, for the tests that follow.
+  await page.goto("/settings");
+  await after.check();
+  await expect(panel.getByText(/^Saved\./)).toBeVisible();
+});

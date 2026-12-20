@@ -13,6 +13,7 @@ const stored: AppSettings = {
   brandColor: null,
   consentDisclosure: null,
   emailReadyAt: null,
+  emeteraiMode: null,
   logoVersion: null,
   organizationName: "Acme Corp",
   part11Mode: false,
