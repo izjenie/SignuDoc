@@ -40,6 +40,11 @@ export type PeruriStandIn = {
     failures: Partial<Record<Step, number>>;
     /** e-Meterai left in the account. Making a serial number takes one. */
     quota: number;
+    /**
+     * When true, the stamped document is saved again whole, in a form
+     * nothing can be added to after it (a cross-reference stream).
+     */
+    rewritesDocument: boolean;
     /** The serial numbers made, in order. */
     serialNumbers: string[];
     /** The stamp calls received, as sent. */
@@ -89,6 +94,7 @@ async function markDocument(
   source: Uint8Array,
   stamp: Record<string, unknown>,
   serialNumber: string,
+  rewrite: boolean,
 ): Promise<Uint8Array> {
   const pageIndex = Math.max(0, numberOf(stamp.visSignaturePage, 1) - 1);
   const left = Math.min(numberOf(stamp.visLLX, 0), numberOf(stamp.visURX, 0));
@@ -151,20 +157,23 @@ async function markDocument(
     );
   }
 
-  try {
-    const revision = await appendRevision(source, {
-      edit: ({ document }) => draw(document),
-    });
+  if (!rewrite) {
+    try {
+      const revision = await appendRevision(source, {
+        edit: ({ document }) => draw(document),
+      });
 
-    return revision.bytes;
-  } catch {
-    // A file an update cannot be added to (a cross-reference stream, say).
-    const document = await PDFDocument.load(source, { updateMetadata: false });
-
-    await draw(document);
-
-    return document.save({ useObjectStreams: false });
+      return revision.bytes;
+    } catch {
+      // A file an update cannot be added to (a cross-reference stream, say).
+    }
   }
+
+  const document = await PDFDocument.load(source, { updateMetadata: false });
+
+  await draw(document);
+
+  return document.save({ useObjectStreams: rewrite });
 }
 
 export async function startPeruriStandIn({
@@ -181,6 +190,7 @@ export async function startPeruriStandIn({
     calls: [],
     failures: {},
     quota,
+    rewritesDocument: false,
     serialNumbers: [],
     stampRequests: [],
   };
@@ -408,7 +418,12 @@ export async function startPeruriStandIn({
 
       stamped.set(
         idFile,
-        await markDocument(upload.bytes, body, String(body.refToken)),
+        await markDocument(
+          upload.bytes,
+          body,
+          String(body.refToken),
+          state.rewritesDocument,
+        ),
       );
       json(response, 200, {
         statusCode: "00",

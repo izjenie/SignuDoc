@@ -5,7 +5,10 @@ import {
   type DbExecutor,
   type DbPool,
 } from "./db/connection.ts";
-import { resolveEmeteraiMode } from "./emeterai-settings.ts";
+import {
+  emeteraiModeForEnvelope,
+  resolveEmeteraiMode,
+} from "./emeterai-settings.ts";
 import {
   readEmeteraiConfig,
   type EmeteraiMode,
@@ -101,10 +104,14 @@ export async function getEmeteraiEditorStateForUser(
   }
 
   const record = await getEmeteraiPlacement(envelopeId, database);
+  const settings = await readStoredSettings(database);
 
   return {
     documentTypes: EMETERAI_DOCUMENT_TYPES,
-    mode: resolveEmeteraiMode(await readStoredSettings(database), env),
+    // As the envelope would go out now: see emeteraiModeForEnvelope.
+    mode: emeteraiModeForEnvelope(resolveEmeteraiMode(settings, env), {
+      part11: settings?.part11Mode ?? false,
+    }),
     placement: record ? toView(record) : null,
   };
 }

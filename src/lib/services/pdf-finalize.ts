@@ -2250,6 +2250,10 @@ function describeEventEvidence(event: AuditEventRecord): string[] {
   }
 
   if (event.event === "emeterai_affixed") {
+    if (metadata.beforeSigning === true) {
+      details.push("affixed before signing");
+    }
+
     if (typeof metadata.serialNumber === "string") {
       details.push(`serial number ${metadata.serialNumber}`);
     }
@@ -2708,9 +2712,17 @@ export async function finalizeEnvelope(
   },
   {
     seal,
+    signedPdf: givenSignedPdf,
     signedRevision,
     storageService = createStorageService(),
   }: SealOption & {
+    /**
+     * The signed document, already made and sealed by the caller. Given
+     * when the source cannot be drawn on and saved again: it carries an
+     * e-Meterai affixed before signing, and the signers' answers and the
+     * seal were added on top of it (see emeterai-affix.ts).
+     */
+    signedPdf?: Uint8Array;
     /**
      * The last signer's revision, when the signers signed with their own
      * certificates: it is the signed document, and gets validation data.
@@ -2726,7 +2738,8 @@ export async function finalizeEnvelope(
   };
   const signedPdfBytes = signedRevision
     ? await finishSignerSignedPdf(signedRevision)
-    : await renderFinalizedEnvelopePdf(
+    : (givenSignedPdf ??
+      (await renderFinalizedEnvelopePdf(
         {
           auditEvents: input.auditEvents,
           completedAt: generatedAt,
@@ -2741,7 +2754,7 @@ export async function finalizeEnvelope(
           seal,
           storageService,
         },
-      );
+      )));
   const signedPdfSha256 = sha256Hex(signedPdfBytes);
   const completedEnvelope = {
     ...input.envelope,

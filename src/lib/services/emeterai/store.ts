@@ -42,6 +42,8 @@ export const emeteraiPlacementRecordSchema = emeteraiPlacementSchema
     stampedAt: unixTimestampSchema.nullable(),
     /** The signed PDF's SHA-256 before the e-Meterai went on it. */
     unstampedPdfSha256: z.string().nullable(),
+    /** Which document the serial number's upload was: see stampPdfThroughPeruri. */
+    uploadFingerprint: z.string().nullable(),
     updatedAt: unixTimestampSchema,
   });
 
@@ -69,6 +71,7 @@ const SELECT_COLUMNS = `
   last_error AS "lastError",
   last_error_code AS "lastErrorCode",
   unstamped_pdf_sha256 AS "unstampedPdfSha256",
+  upload_fingerprint AS "uploadFingerprint",
   created_at AS "createdAt",
   updated_at AS "updatedAt"
 `;
@@ -198,7 +201,13 @@ export async function claimEmeteraiAttempt(
  */
 export async function saveEmeteraiSerialNumber(
   envelopeId: string,
-  serial: { peruriFileId: string; qrFilename: string; serialNumber: string },
+  serial: {
+    peruriFileId: string;
+    qrFilename: string;
+    serialNumber: string;
+    /** Which document was uploaded for it. */
+    uploadFingerprint: string;
+  },
   db: DbExecutor = getDb(),
 ): Promise<void> {
   await db.query(
@@ -206,6 +215,7 @@ export async function saveEmeteraiSerialNumber(
         SET serial_number = $2,
             peruri_file_id = $3,
             qr_filename = $4,
+            upload_fingerprint = $6,
             updated_at = $5
       WHERE envelope_id = $1`,
     [
@@ -214,7 +224,24 @@ export async function saveEmeteraiSerialNumber(
       serial.peruriFileId,
       serial.qrFilename,
       Math.floor(Date.now() / 1000),
+      serial.uploadFingerprint,
     ],
+  );
+}
+
+/**
+ * Ends a try without a verdict: what it did so far (a serial number, say)
+ * stays, and another try may start.
+ */
+export async function releaseEmeteraiAttempt(
+  envelopeId: string,
+  db: DbExecutor = getDb(),
+): Promise<void> {
+  await db.query(
+    `UPDATE public.envelope_emeterai
+        SET attempt_started_at = NULL, updated_at = $2
+      WHERE envelope_id = $1`,
+    [envelopeId, Math.floor(Date.now() / 1000)],
   );
 }
 

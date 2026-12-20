@@ -318,6 +318,107 @@ export async function prepareRevisionZero(
 }
 
 /**
+ * Draws each field's value into an appearance of its own, shown by a
+ * locked annotation over the field, so the page's own content is never
+ * touched. With `placeSignature`, the first signature field becomes the
+ * visible widget of the revision's signature instead.
+ */
+async function drawFieldValues(
+  document: PDFDocument,
+  {
+    fields,
+    imageStore,
+    pages,
+    placeSignature,
+  }: {
+    fields: readonly FieldRecord[];
+    imageStore: StorageService;
+    pages: readonly StoredPageSize[];
+    placeSignature?: RevisionEditContext["placeSignature"];
+  },
+): Promise<void> {
+  const faces = await embedTextFaces(
+    document,
+    [fields.map((field) => field.value)],
+    {
+      signature: fields.some(
+        (field) =>
+          (field.type === "signature" || field.type === "initials") &&
+          field.inputMethod !== "drawn",
+      ),
+    },
+  );
+  const imageCache = new Map<string, PDFImage>();
+  const storedPages = new Map(pages.map((page) => [page.pageNumber, page]));
+  let signaturePlaced = false;
+
+  for (const placedField of fields.filter(shouldStampField)) {
+    const page = document.getPage(placedField.page - 1);
+    const geometry = getDisplayedPageGeometry(page);
+    const field = fieldOnDisplayedPage(
+      placedField,
+      storedPages.get(placedField.page),
+      geometry,
+    );
+    // Where the field is in the page's own coordinates, which is what
+    // the annotation's rectangle is given in.
+    const box = displayedRectToUserSpaceBox(
+      normalizedRectToPdfRect(field, geometry),
+      geometry,
+    );
+    // Drawn on a page of its own, then taken as a form XObject cut to
+    // the field, so the original page's content is never touched. It
+    // is drawn with the original page's geometry, so the value is in
+    // the same place and turned the same way as it would be there.
+    const scratch = document.addPage([geometry.widthPt, geometry.heightPt]);
+
+    await stampFieldValue(
+      field,
+      scratch,
+      { auditRegular: faces.regular, signature: faces.signature },
+      imageCache,
+      document,
+      imageStore,
+      geometry,
+    );
+
+    const embedded = await document.embedPage(scratch, box);
+
+    document.removePage(document.getPageCount() - 1);
+
+    const annotationRect: [number, number, number, number] = [
+      box.left,
+      box.bottom,
+      box.right,
+      box.top,
+    ];
+
+    if (placeSignature && field.type === "signature" && !signaturePlaced) {
+      signaturePlaced = true;
+      placeSignature({
+        appearance: embedded.ref,
+        page,
+        rect: annotationRect,
+      });
+      continue;
+    }
+
+    const annotation = document.context.register(
+      document.context.obj({
+        AP: { N: embedded.ref },
+        F: LOCKED_ANNOTATION_FLAGS,
+        NM: PDFHexString.fromText(`signudoc-field-${field.id ?? "field"}`),
+        Rect: annotationRect,
+        Subtype: "Stamp",
+        Type: "Annot",
+      }),
+    );
+
+    page.node.addAnnot(annotation);
+  }
+}
+
+/**
  * One signer's revision: each of their field values drawn into its own
  * appearance, shown by a locked annotation over the field, and their first
  * signature field as the visible widget of their signature.
@@ -351,87 +452,8 @@ export async function prepareSignerRevision(
     },
   } as unknown as StorageService;
   const prepared = await appendRevision(base, {
-    edit: async ({ document, placeSignature }) => {
-      const faces = await embedTextFaces(
-        document,
-        [fields.map((field) => field.value)],
-        {
-          signature: fields.some(
-            (field) =>
-              (field.type === "signature" || field.type === "initials") &&
-              field.inputMethod !== "drawn",
-          ),
-        },
-      );
-      const imageCache = new Map<string, PDFImage>();
-      const storedPages = new Map(pages.map((page) => [page.pageNumber, page]));
-      let signaturePlaced = false;
-
-      for (const placedField of fields.filter(shouldStampField)) {
-        const page = document.getPage(placedField.page - 1);
-        const geometry = getDisplayedPageGeometry(page);
-        const field = fieldOnDisplayedPage(
-          placedField,
-          storedPages.get(placedField.page),
-          geometry,
-        );
-        // Where the field is in the page's own coordinates, which is what
-        // the annotation's rectangle is given in.
-        const box = displayedRectToUserSpaceBox(
-          normalizedRectToPdfRect(field, geometry),
-          geometry,
-        );
-        // Drawn on a page of its own, then taken as a form XObject cut to
-        // the field, so the original page's content is never touched. It
-        // is drawn with the original page's geometry, so the value is in
-        // the same place and turned the same way as it would be there.
-        const scratch = document.addPage([geometry.widthPt, geometry.heightPt]);
-
-        await stampFieldValue(
-          field,
-          scratch,
-          { auditRegular: faces.regular, signature: faces.signature },
-          imageCache,
-          document,
-          imageStore,
-          geometry,
-        );
-
-        const embedded = await document.embedPage(scratch, box);
-
-        document.removePage(document.getPageCount() - 1);
-
-        const annotationRect: [number, number, number, number] = [
-          box.left,
-          box.bottom,
-          box.right,
-          box.top,
-        ];
-
-        if (field.type === "signature" && !signaturePlaced) {
-          signaturePlaced = true;
-          placeSignature({
-            appearance: embedded.ref,
-            page,
-            rect: annotationRect,
-          });
-          continue;
-        }
-
-        const annotation = document.context.register(
-          document.context.obj({
-            AP: { N: embedded.ref },
-            F: LOCKED_ANNOTATION_FLAGS,
-            NM: PDFHexString.fromText(`signudoc-field-${field.id ?? "field"}`),
-            Rect: annotationRect,
-            Subtype: "Stamp",
-            Type: "Annot",
-          }),
-        );
-
-        page.node.addAnnot(annotation);
-      }
-    },
+    edit: ({ document, placeSignature }) =>
+      drawFieldValues(document, { fields, imageStore, pages, placeSignature }),
     signature,
   });
 
@@ -439,4 +461,38 @@ export async function prepareSignerRevision(
     bytes: prepared.bytes,
     digest: signedContentDigest(prepared.signedContent!),
   };
+}
+
+/**
+ * Every signer's field values, added on top of a document that must stay
+ * byte for byte as it is (it carries a signature of its own: an e-Meterai
+ * affixed before signing), with a signature field for the install's seal.
+ * The seal shows nothing on the page.
+ *
+ * Returns the file ready for the seal, and the bytes the seal covers:
+ * `fillSignature` puts it in.
+ */
+export async function prepareSealedFieldsRevision(
+  base: Uint8Array,
+  {
+    fields,
+    pages,
+    signature,
+    storageService,
+  }: {
+    fields: readonly FieldRecord[];
+    /** The envelope's stored page sizes, which fields were placed against. */
+    pages: readonly StoredPageSize[];
+    signature: RevisionSignature;
+    /** Where the drawn signatures are stored. */
+    storageService: StorageService;
+  },
+): Promise<{ bytes: Uint8Array; signedContent: Buffer }> {
+  const prepared = await appendRevision(base, {
+    edit: ({ document }) =>
+      drawFieldValues(document, { fields, imageStore: storageService, pages }),
+    signature,
+  });
+
+  return { bytes: prepared.bytes, signedContent: prepared.signedContent! };
 }

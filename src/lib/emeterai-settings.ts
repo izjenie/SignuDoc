@@ -34,6 +34,20 @@ export function resolveEmeteraiMode(
 }
 
 /** What the e-Meterai panel in Settings shows. */
+/**
+ * The mode one envelope goes out under. A Part 11 envelope's signed PDF is
+ * drawn again whole, with what Part 11 has printed beside each signature,
+ * and an e-Meterai affixed first would not come through that with Peruri's
+ * signature intact. So a Part 11 envelope's e-Meterai goes on after
+ * signing, whatever the install's choice.
+ */
+export function emeteraiModeForEnvelope(
+  mode: EmeteraiMode,
+  envelope: { part11: boolean },
+): EmeteraiMode {
+  return mode === "before" && envelope.part11 ? "after" : mode;
+}
+
 export type EmeteraiSettingsView = {
   /** The Peruri account in use, or null when e-Meterai is not set up. */
   account: { environment: EmeteraiEnvironment; user: string } | null;

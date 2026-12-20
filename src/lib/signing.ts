@@ -106,8 +106,10 @@ import {
 import { getEnv, type EnvSource } from "./utils/env.ts";
 import {
   affixEmeteraiToCompletedEnvelope,
+  renderSignedPdfOnEmeteraiBase,
   type EmeteraiAffixOutcome,
 } from "./emeterai-affix.ts";
+import { loadInstallRevisionSealer } from "./services/seal-identity.ts";
 import { escapeHtml } from "./utils/html.ts";
 import {
   isEnvelopeExpired,
@@ -3217,6 +3219,17 @@ async function submitSigningOnce(
     // The seal's key and the install's name, read before the transaction:
     // sealing inside it then needs no second connection from the pool.
     const seal = await loadInstallSealer();
+    // An e-Meterai affixed before signing: the envelope's revision is the
+    // document with it on, which carries Peruri's signature. The signed
+    // PDF is made by adding to that file, with a seal that is added too.
+    // (With a signing provider the signers' own revisions are added to it,
+    // and the last of them is the signed PDF as usual.)
+    const emeteraiSealer =
+      !providerSignature &&
+      context.envelope.revisionKey &&
+      (context.envelope.signatureLevel ?? "simple") === "simple"
+        ? await loadInstallRevisionSealer()
+        : null;
     // Set once this submission may have stored the final files.
     let finalArtifactsStored = false;
     let finalArtifacts: Awaited<ReturnType<typeof finalizeEnvelope>>;
@@ -3282,6 +3295,16 @@ async function submitSigningOnce(
           },
           {
             seal,
+            signedPdf: emeteraiSealer
+              ? await renderSignedPdfOnEmeteraiBase(
+                  {
+                    envelope: context.envelope,
+                    fields: completedFields,
+                    pages: context.pages,
+                  },
+                  { sealer: emeteraiSealer, storageService },
+                )
+              : undefined,
             signedRevision: providerSignature?.revision.bytes,
             storageService,
           },
@@ -3946,6 +3969,16 @@ export async function getSigningDocumentForToken(
 
   await assertSignerChecksPassed(context, verifiedMethods, database);
   const storageService = createStorageService();
+
+  // An e-Meterai affixed before signing is on the envelope's revision, not
+  // on the source: the signer is shown the document with it.
+  if (context.envelope.revisionKey) {
+    const emeterai = await getEmeteraiPlacement(context.envelope.id, database);
+
+    if (emeterai?.mode === "before" && emeterai.stampedAt !== null) {
+      return storageService.getObject(context.envelope.revisionKey);
+    }
+  }
 
   return storageService.getObject(context.envelope.sourcePdfKey);
 }

@@ -350,3 +350,151 @@ test("the e-Meterai goes on once everyone has signed, and the sender tries again
     .check();
   await expect(panel.getByText(/^Saved\./)).toBeVisible();
 });
+
+const BEFORE_SIGNER_EMAIL = "bima.sebelum@example.com";
+
+test("with the e-Meterai affixed before signing, sending uses one and the signer signs the stamped document", async ({
+  browser,
+  page,
+}, testInfo) => {
+  await signInAsAdministrator(page);
+
+  const panel = page.locator("#emeterai");
+  const status = page.getByTestId("emeterai-status");
+
+  await page.goto("/settings");
+  await panel.getByRole("radio", { name: /^Before anyone signs/ }).check();
+  await expect(panel.getByText(/^Saved\./)).toBeVisible();
+
+  await test.step("without quota the envelope is not sent, and the sender is told why", async () => {
+    const pdfPath = await writeSamplePdf(testInfo.outputPath("sebelum.pdf"));
+
+    await setPeruriQuota(0);
+    await page.goto("/envelopes/new");
+    await page.getByLabel("Envelope title").fill("Perjanjian Kerja Sama");
+    await page.getByLabel("Upload PDF").setInputFiles(pdfPath);
+    await page.getByRole("button", { name: "Next ->" }).click();
+    await expect(page).toHaveURL(/\/envelopes\/[^/]+\/signers$/);
+    await page.getByLabel("Signer 1 name").fill("Bima Sebelum");
+    await page.getByLabel("Signer 1 email").fill(BEFORE_SIGNER_EMAIL);
+    await page.getByRole("button", { name: "Next →" }).click();
+    await expect(page).toHaveURL(/\/prepare$/);
+
+    const signatureTarget = page.getByLabel("Place Signature on page 1");
+
+    await page.getByRole("button", { exact: true, name: "Signature" }).click();
+
+    const box = await signatureTarget.boundingBox();
+
+    await signatureTarget.click({
+      position: { x: box!.width * 0.3, y: box!.height * 0.7 },
+    });
+    await page.getByRole("button", { exact: true, name: "e-Meterai" }).click();
+    await page.getByLabel("Place the e-Meterai on page 1").click({
+      position: { x: box!.width * 0.6, y: box!.height * 0.3 },
+    });
+    // The sender is told it goes on at once.
+    await expect(
+      page
+        .getByRole("region", { name: "e-Meterai settings" })
+        .getByText(/affixed when you send the envelope/),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("status").filter({ hasText: "Saved" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Next →" }).click();
+    await expect(page).toHaveURL(/\/review$/);
+    await page.getByRole("button", { name: "Send envelope" }).click();
+
+    const confirmation = page.getByRole("dialog", {
+      name: "Send this envelope?",
+    });
+
+    await confirmation.getByRole("checkbox").check();
+    await confirmation.getByRole("button", { name: "Send now" }).click();
+    await expect(
+      confirmation.getByText(/its e-Meterai could not be affixed/),
+    ).toBeVisible();
+    await expect(page).toHaveURL(/\/review$/);
+    expect((await readPeruriState()).quota).toBe(0);
+  });
+
+  await test.step("with quota it is sent with its e-Meterai on", async () => {
+    await setPeruriQuota(4);
+
+    const confirmation = page.getByRole("dialog", {
+      name: "Send this envelope?",
+    });
+
+    await confirmation.getByRole("button", { name: "Send now" }).click();
+    await expect(page).toHaveURL(/\/envelopes\/[^/]+$/);
+    await expect(status).toContainText("e-Meterai affixed");
+    await expect(status).toContainText(/STANDIN\d{6}/);
+    await expect(
+      page.getByText(
+        /e-Meterai affixed before signing, serial number STANDIN\d{6}/,
+      ),
+    ).toBeVisible();
+    expect((await readPeruriState()).quota).toBe(3);
+  });
+
+  await test.step("the signer signs, and no second e-Meterai is used", async () => {
+    const invitation = await waitForEmail({
+      template: "signing_invitation",
+      to: BEFORE_SIGNER_EMAIL,
+    });
+    const signerContext = await browser.newContext({
+      viewport: { height: 900, width: 1440 },
+    });
+    const signerPage = await signerContext.newPage();
+
+    await signerPage.goto(extractLink(invitation.text, "/sign/"));
+
+    const consent = signerPage.getByRole("dialog", { name: "Before you sign" });
+
+    await consent
+      .getByRole("checkbox", {
+        name: "I agree to use electronic records and signatures",
+      })
+      .check();
+    await consent.getByRole("button", { name: "Agree and continue" }).click();
+    await expect(consent).toBeHidden();
+    // The real one is on the document already: no placeholder.
+    await expect(signerPage.getByTestId("emeterai-placeholder")).toHaveCount(0);
+    await signerPage
+      .getByRole("button", { exact: true, name: "Signature" })
+      .click();
+    await signerPage
+      .getByRole("dialog", { name: "Add your signature" })
+      .getByRole("button", { name: "Apply signature" })
+      .click();
+    await signerPage.getByRole("button", { name: "Finish" }).click();
+    await signerPage
+      .getByRole("dialog", { name: "Finish signing?" })
+      .getByRole("button", { name: "Finish signing" })
+      .click();
+    await expect(signerPage).toHaveURL(/\/sign\/[^/]+\/done/);
+    await signerContext.close();
+
+    const completion = await waitForEmail({
+      template: "completion_notification",
+      to: BEFORE_SIGNER_EMAIL,
+    });
+
+    expect(
+      completion.attachments?.some((attachment) =>
+        attachment.filename.endsWith("signed.pdf"),
+      ),
+    ).toBe(true);
+    expect((await readPeruriState()).quota).toBe(3);
+    await page.reload();
+    await expect(status).toContainText("e-Meterai affixed");
+  });
+
+  // Back to the default, for the tests that follow.
+  await page.goto("/settings");
+  await panel
+    .getByRole("radio", { name: /^After everyone has signed/ })
+    .check();
+  await expect(panel.getByText(/^Saved\./)).toBeVisible();
+});

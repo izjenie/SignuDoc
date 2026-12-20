@@ -25,7 +25,10 @@ import {
   parseCertificate,
   type ValidationFetch,
 } from "./pdf-ltv.ts";
+import { fillSignature } from "./pdf-incremental.ts";
+import type { RevisionSignature } from "./pdf-revision.ts";
 import {
+  buildCadesSignature,
   createSelfSignedSealIdentity,
   requestDocumentTimestamp,
   saveSealedPdf,
@@ -379,6 +382,97 @@ async function withLongTermValidation(
     );
     return sealed;
   }
+}
+
+/** A seal added on top of a file that must stay byte for byte as it is. */
+export type RevisionSealer = {
+  /**
+   * Puts the seal into the signature field `signature` describes, in a
+   * revision `appendRevision` prepared, then adds what keeps it checkable
+   * for years, as sealForTheLongTerm does.
+   */
+  seal: (prepared: {
+    bytes: Uint8Array;
+    signedContent: Buffer;
+  }) => Promise<Uint8Array>;
+  /** The signature field for the seal, for `appendRevision`. */
+  signature: (signingTime: Date) => RevisionSignature;
+};
+
+/**
+ * The install's seal for a document that already carries someone else's
+ * signature and so cannot be saved again whole: an e-Meterai affixed
+ * before signing, whose signature is Peruri's. The seal is added after it.
+ *
+ * Reads the key and the install's name now, so that sealing inside a
+ * transaction needs no second connection from the pool.
+ */
+export async function loadInstallRevisionSealer({
+  database,
+  env = process.env,
+  fetch,
+}: {
+  database?: DbPool;
+  env?: EnvSource;
+  fetch?: ValidationFetch;
+} = {}): Promise<RevisionSealer> {
+  const identity = await getSealIdentity({ database, env });
+  const branding = await getBranding(env);
+  const timestampUrl = readEnv(env, "SEAL_TIMESTAMP_URL") ?? null;
+  const fromAuthority = isCertificateAuthoritySeal(identity);
+
+  return {
+    seal: async (prepared) => {
+      if (!timestampUrl) {
+        const sealed = fillSignature(
+          prepared.bytes,
+          Buffer.from(
+            await buildCadesSignature(prepared.signedContent, identity),
+          ),
+        );
+
+        return fromAuthority
+          ? withLongTermValidation(sealed, null, fetch)
+          : sealed;
+      }
+
+      try {
+        return await withLongTermValidation(
+          fillSignature(
+            prepared.bytes,
+            Buffer.from(
+              await buildCadesSignature(prepared.signedContent, identity, {
+                timestampUrl,
+              }),
+            ),
+          ),
+          timestampUrl,
+          fetch,
+        );
+      } catch (error) {
+        // A time-stamping service that is down must not stop a signing.
+        console.error("[seal] Timestamping failed; sealing without it.", error);
+
+        const sealed = fillSignature(
+          prepared.bytes,
+          Buffer.from(
+            await buildCadesSignature(prepared.signedContent, identity),
+          ),
+        );
+
+        return fromAuthority
+          ? withLongTermValidation(sealed, null, fetch)
+          : sealed;
+      }
+    },
+    signature: (signingTime) => ({
+      contactInfo: branding.supportAddress ?? "",
+      fieldName: "SignuDocSeal",
+      name: branding.organizationName ?? branding.productName,
+      reason: `Signed with ${branding.productName}; sealed so that later changes are detectable`,
+      signingTime,
+    }),
+  };
 }
 
 /**

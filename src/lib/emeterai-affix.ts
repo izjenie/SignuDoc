@@ -8,7 +8,10 @@ import {
   type DbPool,
 } from "./db/connection.ts";
 import { deletePendingFile, queueFileDeletions } from "./retention.ts";
+import { PDFDocument } from "pdf-lib";
+
 import type { AuditEventRecord, EnvelopeRecord } from "./schemas/envelope.ts";
+import type { FieldRecord } from "./schemas/field.ts";
 import type { SignerRecord } from "./schemas/signer.ts";
 import {
   listAuditEventsForEnvelope,
@@ -34,6 +37,7 @@ import {
   getEmeteraiPlacement,
   recordEmeteraiFailure,
   recordEmeteraiStamp,
+  releaseEmeteraiAttempt,
   saveEmeteraiSerialNumber,
   type EmeteraiPlacementRecord,
 } from "./services/emeterai/store.ts";
@@ -44,8 +48,16 @@ import {
   type CertificateCopyRecipient,
   type PdfSealer,
 } from "./services/pdf-finalize.ts";
-import { sha256Hex } from "./services/pdf-seal.ts";
+import { PdfUpdateError, readTrailer } from "./services/pdf-incremental.ts";
+import type { StoredPageSize } from "./services/pdf-page-geometry.ts";
 import {
+  prepareRevisionZero,
+  prepareSealedFieldsRevision,
+} from "./services/pdf-revision.ts";
+import { sha256Hex } from "./services/pdf-seal.ts";
+import type { RevisionSealer } from "./services/seal-identity.ts";
+import {
+  buildEnvelopeEmeteraiBaseKey,
   buildEnvelopeStampedCertificateKey,
   buildEnvelopeStampedPdfKey,
   getRecipientCertificateKey,
@@ -150,20 +162,27 @@ export type EmeteraiStampDeps = {
  * Sends one document through Peruri and returns it with the e-Meterai on.
  * The caller holds the claim on the envelope's placement.
  *
- * When an earlier try already made a serial number, this carries on from
- * it. Otherwise the serial number is saved the moment Peruri makes it, on
- * its own, before the stamp call: by then it is paid for.
+ * When an earlier try already made a serial number for this same document,
+ * this carries on from it. Otherwise the serial number is saved the moment
+ * Peruri makes it, on its own, before the stamp call: by then it is paid
+ * for.
+ *
+ * `fingerprint` says which document this is. Peruri makes a serial number
+ * for one uploaded file, so a serial number kept from an earlier try is
+ * used only when that try uploaded this document; for any other document
+ * a new one is made, and the old one is lost.
  */
 export async function stampPdfThroughPeruri(
   input: {
     envelope: { id: string; sentAt?: number | null; title: string };
+    fingerprint: string;
     pdf: Uint8Array;
     placement: EmeteraiPlacementRecord;
     storedPage: { heightPt: number; widthPt: number } | undefined;
   },
   { config, database, fetch }: EmeteraiStampDeps,
 ): Promise<{ serialNumber: string; stampedPdf: Uint8Array }> {
-  const { envelope, pdf, placement } = input;
+  const { envelope, fingerprint, pdf, placement } = input;
 
   if (pdf.byteLength > EMETERAI_MAX_PDF_BYTES) {
     throw new EmeteraiAffixError(
@@ -174,7 +193,10 @@ export async function stampPdfThroughPeruri(
   const box = await emeteraiStampBoxForPdf(pdf, placement, input.storedPage);
   const client = createEmeteraiClient(config, fetch ? { fetch } : {});
   const resume =
-    placement.serialNumber && placement.peruriFileId && placement.qrFilename
+    placement.serialNumber &&
+    placement.peruriFileId &&
+    placement.qrFilename &&
+    placement.uploadFingerprint === fingerprint
       ? {
           idFile: placement.peruriFileId,
           qrFilename: placement.qrFilename,
@@ -197,6 +219,7 @@ export async function stampPdfThroughPeruri(
           peruriFileId: serial.idFile,
           qrFilename: serial.qrFilename,
           serialNumber: serial.serialNumber,
+          uploadFingerprint: fingerprint,
         },
         database,
       ),
@@ -372,6 +395,7 @@ export async function affixEmeteraiToCompletedEnvelope(
     const { serialNumber, stampedPdf } = await stampPdfThroughPeruri(
       {
         envelope: input.envelope,
+        fingerprint: before.signedPdfSha256,
         pdf: signedPdf,
         placement,
         storedPage: storedPage ?? undefined,
@@ -574,4 +598,240 @@ export async function affixEmeteraiToCompletedEnvelope(
 
     return { status: "failed", ...failure };
   }
+}
+
+// --- Mode "before": affixed when the envelope is sent ----------------------
+//
+// The signers then see the document with its e-Meterai. What Peruri gives
+// back carries Peruri's own signature, which any rewrite of the file would
+// break, so that file is kept as it is (the envelope's "revision") and the
+// signers' answers and the install's seal are added on top of it when the
+// last of them signs.
+
+/** What the send records, in its own transaction, once Peruri has stamped. */
+export type EmeteraiBeforeSending = {
+  /** The stamped document, stored: the envelope's revision. */
+  base: { key: string; sha256: string };
+  /** The placement as it was stamped. */
+  placement: EmeteraiPlacementRecord;
+  serialNumber: string;
+};
+
+/**
+ * Affixes the e-Meterai to a draft that is about to be sent. Returns null
+ * when the draft has none placed.
+ *
+ * On success the claim on the placement is still held: the send records
+ * the stamp in its transaction (recordEmeteraiStamp ends the claim), or
+ * calls `abandonEmeteraiBeforeSending` when it does not go through.
+ *
+ * Throws EmeteraiAffixError, with the reason kept on the placement.
+ */
+export async function affixEmeteraiBeforeSending(
+  envelope: {
+    id: string;
+    sourcePdfHash: string;
+    sourcePdfKey: string;
+    title: string;
+    userId: string;
+  },
+  sentAt: number,
+  {
+    database = getDb(),
+    env = process.env,
+    fetch,
+    storageService = createStorageService(),
+  }: Omit<EmeteraiAffixOptions, "seal"> = {},
+): Promise<EmeteraiBeforeSending | null> {
+  if (!(await getEmeteraiPlacement(envelope.id, database))) {
+    return null;
+  }
+
+  const placement = await claimEmeteraiAttempt(envelope.id, database);
+
+  if (!placement) {
+    throw new EmeteraiAffixError(
+      "This envelope's e-Meterai is being affixed right now. Try again in a moment.",
+    );
+  }
+
+  const baseKey = buildEnvelopeEmeteraiBaseKey({
+    envelopeId: envelope.id,
+    userId: envelope.userId,
+  });
+
+  try {
+    const config = readEmeteraiConfig(env);
+
+    if (!config) {
+      throw new EmeteraiAffixError(
+        "The e-Meterai account is not set up on this install any more.",
+      );
+    }
+
+    const source = (await storageService.getObject(envelope.sourcePdfKey)).body;
+
+    if (sha256Hex(source) !== envelope.sourcePdfHash) {
+      throw new EmeteraiAffixError(
+        "The stored document does not match its record, so it was not sent for an e-Meterai.",
+      );
+    }
+
+    // What every later revision is added to: see prepareRevisionZero.
+    const unstamped = await prepareRevisionZero(source);
+    const storedPage = await queryOne<{ heightPt: number; widthPt: number }>(
+      database,
+      `
+        SELECT width_pt AS "widthPt", height_pt AS "heightPt"
+        FROM envelope_pages
+        WHERE envelope_id = $1 AND page_number = $2
+      `,
+      [envelope.id, placement.page],
+    );
+    const { serialNumber, stampedPdf } = await stampPdfThroughPeruri(
+      {
+        envelope: { id: envelope.id, sentAt, title: envelope.title },
+        // The upload is made from the source alone, so the source says
+        // which document it was. A serial number is registered with its
+        // document type, so one made for another type is not used either.
+        fingerprint: `source:${envelope.sourcePdfHash}:type:${placement.documentType}`,
+        pdf: unstamped,
+        placement,
+        storedPage: storedPage ?? undefined,
+      },
+      { config, database, fetch },
+    );
+
+    await assertCanBeAddedTo(stampedPdf, unstamped);
+    await storageService.putObject({
+      body: stampedPdf,
+      contentType: "application/pdf",
+      key: baseKey,
+    });
+
+    return {
+      base: { key: baseKey, sha256: sha256Hex(stampedPdf) },
+      placement,
+      serialNumber,
+    };
+  } catch (error) {
+    const failure = describeFailure(error);
+
+    if (
+      !(error instanceof EmeteraiError) &&
+      !(error instanceof EmeteraiTransportError) &&
+      !(error instanceof EmeteraiAffixError)
+    ) {
+      console.error(
+        `Failed to affix the e-Meterai for envelope ${envelope.id}:`,
+        error,
+      );
+    }
+
+    await recordEmeteraiFailure(envelope.id, failure, database).catch(
+      () => undefined,
+    );
+
+    throw new EmeteraiAffixError(failure.message, failure.code);
+  }
+}
+
+/**
+ * The send did not go through after its e-Meterai was affixed: the stamped
+ * file is dropped and the claim ended. The serial number stays on the
+ * placement, so sending again does not use another e-Meterai.
+ */
+export async function abandonEmeteraiBeforeSending(
+  envelopeId: string,
+  stamped: EmeteraiBeforeSending,
+  {
+    database = getDb(),
+    storageService = createStorageService(),
+  }: { database?: DbExecutor; storageService?: StorageService } = {},
+): Promise<void> {
+  await storageService.deleteObject(stamped.base.key).catch(() => undefined);
+  await releaseEmeteraiAttempt(envelopeId, database).catch(() => undefined);
+}
+
+/**
+ * Checks that what Peruri gave back is the same document with something
+ * added, in a form the signers' answers and the seal can be added to in
+ * turn. Peruri's signature covers its file byte for byte, so a file that
+ * would have to be rewritten cannot be used this way.
+ */
+async function assertCanBeAddedTo(
+  stampedPdf: Uint8Array,
+  unstamped: Uint8Array,
+): Promise<void> {
+  let pages: number;
+
+  try {
+    readTrailer(stampedPdf);
+    pages = (
+      await PDFDocument.load(stampedPdf, { updateMetadata: false })
+    ).getPageCount();
+  } catch (error) {
+    if (!(error instanceof PdfUpdateError)) {
+      console.error("The stamped document could not be read:", error);
+    }
+
+    throw new EmeteraiAffixError(
+      "The e-Meterai service gave back a document that signatures cannot be added to. Ask an administrator to have the e-Meterai affixed after signing instead.",
+    );
+  }
+
+  const expected = (
+    await PDFDocument.load(unstamped, { updateMetadata: false })
+  ).getPageCount();
+
+  if (pages !== expected) {
+    throw new EmeteraiAffixError(
+      "The e-Meterai service gave back a different document.",
+    );
+  }
+}
+
+/**
+ * The signed PDF of an envelope whose e-Meterai was affixed before
+ * signing: the stamped document, with every signer's answers and the
+ * install's seal added on top. Nothing in the stamped file is rewritten.
+ */
+export async function renderSignedPdfOnEmeteraiBase(
+  input: {
+    envelope: Pick<EnvelopeRecord, "id" | "revisionKey" | "revisionSha256">;
+    fields: readonly FieldRecord[];
+    pages: readonly StoredPageSize[];
+  },
+  {
+    sealer,
+    storageService = createStorageService(),
+  }: { sealer: RevisionSealer; storageService?: StorageService },
+): Promise<Uint8Array> {
+  const { revisionKey, revisionSha256 } = input.envelope;
+
+  if (!revisionKey || !revisionSha256) {
+    throw new Error("This envelope has no document with an e-Meterai on it.");
+  }
+
+  const base = (await storageService.getObject(revisionKey)).body;
+
+  if (sha256Hex(base) !== revisionSha256) {
+    throw new Error(
+      `The document with the e-Meterai stored for envelope ${input.envelope.id} has changed.`,
+    );
+  }
+
+  return sealer.seal(
+    await prepareSealedFieldsRevision(base, {
+      fields: input.fields,
+      pages: input.pages,
+      signature: {
+        ...sealer.signature(new Date()),
+        // Its own name in each envelope: a document sealed this way once
+        // and sent again must not end up with two fields of one name.
+        fieldName: `SignuDocSeal-${input.envelope.id.replaceAll("-", "").slice(0, 12)}`,
+      },
+      storageService,
+    }),
+  );
 }

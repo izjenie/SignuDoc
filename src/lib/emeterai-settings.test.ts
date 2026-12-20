@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  emeteraiModeForEnvelope,
   EmeteraiSettingsError,
   readEmeteraiBalance,
   resolveEmeteraiMode,
@@ -114,5 +115,15 @@ test("an account Peruri refuses is reported as such", async () => {
       error instanceof EmeteraiError &&
       error.endpoint === "login" &&
       error.code === "25",
+  );
+});
+
+test("a Part 11 envelope's e-Meterai goes on after signing, whatever the install's choice", () => {
+  assert.equal(emeteraiModeForEnvelope("before", { part11: true }), "after");
+  assert.equal(emeteraiModeForEnvelope("before", { part11: false }), "before");
+  assert.equal(emeteraiModeForEnvelope("after", { part11: true }), "after");
+  assert.equal(
+    emeteraiModeForEnvelope("placeholder", { part11: true }),
+    "placeholder",
   );
 });

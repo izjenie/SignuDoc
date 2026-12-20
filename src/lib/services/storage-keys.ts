@@ -162,6 +162,22 @@ export function buildEnvelopeStampedPdfKey(
 }
 
 /**
+ * The document with the e-Meterai on it and nothing else yet, for an
+ * envelope whose e-Meterai is affixed before signing. The signers'
+ * answers and the seal are added on top of this file, never into it, so
+ * Peruri's signature on the e-Meterai stays intact.
+ */
+export function buildEnvelopeEmeteraiBaseKey(
+  input: EnvelopeStorageIdentity,
+): string {
+  return path.posix.join(
+    buildEnvelopePrefix(input),
+    EMETERAI_ROOT_SEGMENT,
+    "base.pdf",
+  );
+}
+
+/**
  * A certificate made again for the signed PDF with the e-Meterai on it.
  * The file names are the usual ones, so the recipients' certificate is
  * still found from the internal one's key.
