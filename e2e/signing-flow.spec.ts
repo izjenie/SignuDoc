@@ -147,9 +147,9 @@ test("a new install is set up, a sender sends a PDF and a recipient signs it", a
       supportEmail,
     );
     // The starting sign-up rule is the administrator's own email domain.
-    await expect(adminPage.getByLabel("Email domains")).toHaveValue(
-      "example.com",
-    );
+    await expect(
+      adminPage.getByLabel("Allowed domains and email addresses"),
+    ).toHaveValue("*@example.com");
     await expect(
       adminPage.getByText("Emails are being captured, not sent"),
     ).toBeVisible();

@@ -79,8 +79,8 @@ const signupModeOptions: Array<{
 }> = [
   {
     description:
-      "Only people whose email address is at one of your domains can create an account.",
-    label: "People at my organization",
+      "Only people at the domains you list, or with an email address you list, can create an account.",
+    label: "People on my list",
     value: "domains",
   },
   {
@@ -141,8 +141,17 @@ export function OrganizationSettings({
     setValues((currentValues) => ({ ...currentValues, signupMode }));
     setErrors((currentErrors) => ({
       ...currentErrors,
-      allowedEmailDomains: undefined,
+      signupAllowList: undefined,
       signupMode: undefined,
+    }));
+    setFeedback(null);
+  }
+
+  function handleSignupAllowListChange(signupAllowList: string) {
+    setValues((currentValues) => ({ ...currentValues, signupAllowList }));
+    setErrors((currentErrors) => ({
+      ...currentErrors,
+      signupAllowList: undefined,
     }));
     setFeedback(null);
   }
@@ -187,7 +196,6 @@ export function OrganizationSettings({
     try {
       const response = await fetch("/api/admin/settings", {
         body: JSON.stringify({
-          allowedEmailDomains: values.allowedEmailDomains,
           brandColor: values.brandColor,
           consentDisclosure: values.consentDisclosure,
           consentDisclosureAcknowledged: disclosureNoticeAgreed,
@@ -195,6 +203,7 @@ export function OrganizationSettings({
           privacyUrl: values.privacyUrl,
           retentionDays: values.retentionDays,
           senderAddress: values.senderAddress,
+          signupAllowList: values.signupAllowList,
           signupMode: values.signupMode,
           supportAddress: values.supportAddress,
           termsUrl: values.termsUrl,
@@ -322,19 +331,56 @@ export function OrganizationSettings({
                 </label>
               ))}
             </div>
-            {values.signupMode === "domains" || errors.allowedEmailDomains ? (
+            {values.signupMode === "domains" || errors.signupAllowList ? (
               <div className="max-w-xl">
-                <FieldShell
-                  disabled={isSaving}
-                  error={errors.allowedEmailDomains}
-                  helper="Separate several domains with commas."
-                  label="Email domains"
-                  name="allowed-email-domains"
-                  onChange={handleChange("allowedEmailDomains")}
-                  placeholder="yourcompany.com"
-                  readOnly={false}
-                  value={values.allowedEmailDomains}
-                />
+                <Field className="gap-2 text-sm">
+                  <FieldLabel
+                    className="text-[0.8125rem] font-semibold text-(--secondary)"
+                    htmlFor="signup-allow-list"
+                  >
+                    Allowed domains and email addresses
+                  </FieldLabel>
+                  <Textarea
+                    aria-describedby="signup-allow-list-description"
+                    aria-invalid={errors.signupAllowList ? true : undefined}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    className={
+                      errors.signupAllowList
+                        ? "min-h-24 border-(--danger)"
+                        : "min-h-24"
+                    }
+                    disabled={isSaving}
+                    id="signup-allow-list"
+                    maxLength={20000}
+                    name="signup-allow-list"
+                    onChange={(event) =>
+                      handleSignupAllowListChange(event.target.value)
+                    }
+                    placeholder="*@yourcompany.com, name@gmail.com"
+                    spellCheck={false}
+                    value={values.signupAllowList}
+                  />
+                  {errors.signupAllowList ? (
+                    <FieldError
+                      className="text-xs font-semibold text-(--danger)"
+                      id="signup-allow-list-description"
+                    >
+                      {errors.signupAllowList}
+                    </FieldError>
+                  ) : (
+                    <FieldDescription
+                      className="text-xs leading-5 text-(--tertiary)"
+                      id="signup-allow-list-description"
+                    >
+                      Write *@yourcompany.com to let in everyone at a domain
+                      your organization owns, or a full address such as
+                      name@gmail.com to let in one person. Separate entries with
+                      commas or new lines. Taking an entry away stops new
+                      accounts; it does not remove accounts that already exist.
+                    </FieldDescription>
+                  )}
+                </Field>
               </div>
             ) : null}
           </fieldset>

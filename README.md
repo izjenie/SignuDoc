@@ -88,7 +88,7 @@ Signers see your organization, not SignuDoc. Give the install your name, logo an
 
 ### Run by your administrators
 
-The first account is the administrator, and you can make more. Choose who may create an account: people at your email domains, nobody, or anyone. People who only sign never need one. Set how long finished documents are kept, and answer a signer who asks for their data with a built-in export or erasure tool.
+The first account is the administrator, and you can make more. Choose who may create an account: people at your email domains and the single addresses you list, nobody, or anyone. People who only sign never need one. Set how long finished documents are kept, and answer a signer who asks for their data with a built-in export or erasure tool.
 
 Administrators see every member's sent and finished envelopes in an "Everyone's" view of the dashboard, and can delete a finished one: it is deleted 14 days later, after the sender has been emailed, and any administrator can cancel in between. Drafts stay private to the person writing them.
 
