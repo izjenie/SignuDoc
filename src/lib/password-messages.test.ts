@@ -53,6 +53,23 @@ test("Better Auth's password refusals get their own messages", () => {
     }),
     PASSWORD_BREACHED_MESSAGE,
   );
+  // What production really answers: the plugin's code with the custom
+  // message from server.ts, which never says "compromised".
+  assert.equal(
+    describePasswordRefusal({
+      code: "PASSWORD_COMPROMISED",
+      message:
+        "This password has appeared in a breach. Choose a different password.",
+    }),
+    PASSWORD_BREACHED_MESSAGE,
+  );
+  assert.equal(
+    describePasswordRefusal({
+      message:
+        "This password has appeared in a breach. Choose a different password.",
+    }),
+    PASSWORD_BREACHED_MESSAGE,
+  );
   assert.equal(
     describePasswordRefusal({
       code: "INVALID_EMAIL_OR_PASSWORD",

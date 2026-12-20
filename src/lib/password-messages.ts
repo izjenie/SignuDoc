@@ -45,7 +45,15 @@ export function describePasswordRefusal(
     return PASSWORD_TOO_SHORT_MESSAGE;
   }
 
-  if (message.includes("compromised")) {
+  // Better Auth's haveIBeenPwned plugin answers with this code, and the
+  // message server.ts gives it says "appeared in a breach" rather than
+  // "compromised", so both are recognised. The settings form only has the
+  // message to go on.
+  if (
+    code === "PASSWORD_COMPROMISED" ||
+    message.includes("compromised") ||
+    message.includes("appeared in a breach")
+  ) {
     return PASSWORD_BREACHED_MESSAGE;
   }
 
