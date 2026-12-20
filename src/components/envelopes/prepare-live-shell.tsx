@@ -25,6 +25,7 @@ import {
   type SetStateAction,
 } from "react";
 
+import { type EmeteraiEditorState } from "@/lib/emeterai-placement";
 import { type PrepareEnvelopeData } from "@/lib/envelopes";
 import {
   describeChoiceFieldProblem,
@@ -37,6 +38,7 @@ import {
   parseOptionLines,
 } from "@/lib/field-choices";
 import { getInitials } from "@/lib/initials";
+import { DEFAULT_EMETERAI_DOCUMENT_TYPE } from "@/lib/services/emeterai/document-types";
 import {
   releaseStaleFocusForCanvas,
   shouldDeleteSelectedFieldOnKeydown,
@@ -69,6 +71,13 @@ import {
   resizeFieldRectFromHandle,
   type FieldResizeHandle,
 } from "@/lib/utils/pdf-coords";
+import {
+  EMETERAI_SELECTION_ID,
+  EmeteraiInspector,
+  EmeteraiToolButton,
+  emeteraiBoxStyle,
+  useEmeteraiPlacement,
+} from "./emeterai-editor";
 import { InteractivePlacedField } from "./interactive-placed-field";
 import { PdfPageCanvas } from "./pdf-page-canvas";
 import { getSignerPalette } from "./signer-palette";
@@ -76,6 +85,8 @@ import { getSignerPalette } from "./signer-palette";
 type PrepareFieldType = FieldPlacement["type"];
 
 type PrepareLiveShellProps = {
+  /** The draft's e-Meterai, or null when e-Meterai is not set up here. */
+  emeterai?: EmeteraiEditorState | null;
   envelopeId: string;
   initialState?: "error";
   record?: PrepareEnvelopeData;
@@ -385,6 +396,7 @@ async function parseJsonResponse<T>(
 }
 
 export function PrepareLiveShell({
+  emeterai = null,
   envelopeId,
   initialState,
   record,
@@ -397,7 +409,13 @@ export function PrepareLiveShell({
     return <PrepareLiveShellNoSigners envelopeId={envelopeId} />;
   }
 
-  return <PrepareLiveShellContent envelopeId={envelopeId} record={record} />;
+  return (
+    <PrepareLiveShellContent
+      emeteraiState={emeterai}
+      envelopeId={envelopeId}
+      record={record}
+    />
+  );
 }
 
 // Every recipient is an approver, who has no fields: there is nobody to
@@ -468,9 +486,11 @@ function PrepareLiveShellError({ envelopeId }: { envelopeId: string }) {
 }
 
 function PrepareLiveShellContent({
+  emeteraiState,
   envelopeId,
   record,
 }: {
+  emeteraiState: EmeteraiEditorState | null;
   envelopeId: string;
   record: PrepareEnvelopeData;
 }) {
@@ -482,6 +502,15 @@ function PrepareLiveShellContent({
   );
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null);
   const [armedTool, setArmedTool] = useState<PrepareFieldType | null>(null);
+  // The e-Meterai is the document's, not a signer's: it is placed with its
+  // own tool and saved on its own. While it is selected the selection holds
+  // EMETERAI_SELECTION_ID, so selecting a field (or nothing) deselects it.
+  const [isEmeteraiArmed, setIsEmeteraiArmed] = useState(false);
+  const emeterai = useEmeteraiPlacement({
+    envelopeId,
+    initial: emeteraiState?.placement ?? null,
+  });
+  const { remove: removeEmeterai } = emeterai;
   const [fields, setFields] = useState<PrepareField[]>(initialFields);
   const [isMobileToolsOpen, setIsMobileToolsOpen] = useState(false);
   const openMobileToolsRef = useRef<HTMLButtonElement>(null);
@@ -530,6 +559,21 @@ function PrepareLiveShellContent({
     ) ?? null;
   const selectedSigner =
     signers.find((signer) => signer.id === selectedSignerId) ?? signers[0];
+  const emeteraiOnPage =
+    emeteraiState && emeterai.placement?.page === activePage
+      ? emeterai.placement
+      : null;
+  const isEmeteraiSelected =
+    selectedFieldId === EMETERAI_SELECTION_ID && emeteraiOnPage != null;
+  const isPlacing = armedTool != null || isEmeteraiArmed;
+  // One "Saved" for the fields and the e-Meterai together.
+  const shownSaveState: SaveState =
+    saveState === "error" || emeterai.saveState === "error"
+      ? "error"
+      : saveState === "saving" || emeterai.saveState === "saving"
+        ? "saving"
+        : "saved";
+  const shownSaveError = saveError ?? emeterai.saveError;
   const missingSignatureSigner = signers.find(
     (signer) =>
       !fields.some(
@@ -701,6 +745,13 @@ function PrepareLiveShellContent({
       }
 
       event.preventDefault();
+
+      if (fieldId === EMETERAI_SELECTION_ID) {
+        removeEmeterai();
+        setSelectedFieldId(null);
+        return;
+      }
+
       deleteField(fieldId, setFields, setSelectedFieldId);
     }
 
@@ -709,7 +760,7 @@ function PrepareLiveShellContent({
     return () => {
       window.removeEventListener("keydown", handleDeleteFieldKeydown);
     };
-  }, [isFieldInteracting, isMobileToolsOpen, selectedFieldId]);
+  }, [isFieldInteracting, isMobileToolsOpen, removeEmeterai, selectedFieldId]);
 
   useEffect(() => {
     if (zoomLevel > DEFAULT_DOCUMENT_ZOOM_LEVEL) {
@@ -834,6 +885,11 @@ function PrepareLiveShellContent({
     setIsContinuing(true);
 
     try {
+      // The e-Meterai first: Review reads it from the server.
+      if (!(await emeterai.flush())) {
+        return;
+      }
+
       const currentSignature = serializeFieldRequest(fields);
       let redirectPath = `/envelopes/${envelopeId}/review`;
 
@@ -869,10 +925,11 @@ function PrepareLiveShellContent({
       return;
     }
 
-    if (
+    const areFieldsSaved =
       serializeFieldRequest(currentFieldsRef.current) ===
-      lastSavedSignatureRef.current
-    ) {
+      lastSavedSignatureRef.current;
+
+    if (areFieldsSaved && emeterai.saveState === "saved") {
       return;
     }
 
@@ -890,9 +947,11 @@ function PrepareLiveShellContent({
     }
 
     try {
-      const saveResult = await persistFields(currentFieldsRef.current);
+      const isEmeteraiSaved = await emeterai.flush();
+      const areFieldsSavedNow =
+        areFieldsSaved || (await persistFields(currentFieldsRef.current)).ok;
 
-      if (saveResult.ok) {
+      if (isEmeteraiSaved && areFieldsSavedNow) {
         window.location.assign(backHref);
       }
     } catch {
@@ -903,9 +962,82 @@ function PrepareLiveShellContent({
     }
   }
 
+  function selectFieldTool(tool: PrepareFieldType) {
+    setIsEmeteraiArmed(false);
+    handleToolSelect(
+      tool,
+      setArmedTool,
+      setSelectedFieldId,
+      setIsMobileToolsOpen,
+    );
+  }
+
+  function toggleEmeteraiTool() {
+    setArmedTool(null);
+    setSelectedFieldId(null);
+    setIsEmeteraiArmed((isArmed) => !isArmed);
+    setIsMobileToolsOpen(false);
+  }
+
+  function goToPage(nextPage: number) {
+    setIsEmeteraiArmed(false);
+    changePage(
+      nextPage,
+      pageCount,
+      setActivePage,
+      setSelectedFieldId,
+      setArmedTool,
+    );
+  }
+
+  // Places the e-Meterai where the page was clicked, or moves it there: a
+  // document has one.
+  function placeEmeterai(event: MouseEvent<HTMLButtonElement>) {
+    const pageRect = event.currentTarget.getBoundingClientRect();
+
+    if (pageRect.width === 0 || pageRect.height === 0) {
+      return;
+    }
+
+    releaseStaleFocusForCanvas(document.activeElement);
+    emeterai.place(
+      activePageRecord,
+      {
+        x: (event.clientX - pageRect.left) / pageRect.width,
+        y: (event.clientY - pageRect.top) / pageRect.height,
+      },
+      emeteraiState?.documentTypes[0] ?? DEFAULT_EMETERAI_DOCUMENT_TYPE,
+    );
+    setIsEmeteraiArmed(false);
+    setSelectedFieldId(EMETERAI_SELECTION_ID);
+  }
+
+  const emeteraiTool = emeteraiState
+    ? {
+        isActive: isEmeteraiArmed,
+        onSelect: toggleEmeteraiTool,
+        placedOnPage: emeterai.placement?.page ?? null,
+      }
+    : null;
+
+  function renderEmeteraiInspector() {
+    return isEmeteraiSelected && emeteraiOnPage && emeteraiState ? (
+      <EmeteraiInspector
+        documentTypes={emeteraiState.documentTypes}
+        mode={emeteraiState.mode}
+        onRemove={() => {
+          emeterai.remove();
+          setSelectedFieldId(null);
+        }}
+        onSetDocumentType={emeterai.setDocumentType}
+        placement={emeteraiOnPage}
+      />
+    ) : null;
+  }
+
   function beginDocumentPan(event: ReactPointerEvent<HTMLDivElement>) {
     documentPanGestureRef.current = beginDocumentPanGesture({
-      canStart: !armedTool,
+      canStart: !isPlacing,
       event,
       scrollContainer: paperGridRef.current,
       shouldIgnoreTarget: (target) =>
@@ -958,19 +1090,19 @@ function PrepareLiveShellContent({
                   <FieldToolButton
                     isActive={armedTool === tool.type}
                     key={tool.type}
-                    onSelect={() =>
-                      handleToolSelect(
-                        tool.type,
-                        setArmedTool,
-                        setSelectedFieldId,
-                        setIsMobileToolsOpen,
-                      )
-                    }
+                    onSelect={() => selectFieldTool(tool.type)}
                     tool={tool}
                   />
                 ))}
               </div>
             </section>
+
+            {emeteraiTool ? (
+              <section className="panel space-y-3 rounded-[1.25rem] p-4">
+                <p className="section-eyebrow px-1">Document</p>
+                <EmeteraiToolButton {...emeteraiTool} />
+              </section>
+            ) : null}
 
             <section className="panel space-y-3 rounded-[1.25rem] p-4">
               <div className="flex items-center justify-between px-1">
@@ -1030,15 +1162,7 @@ function PrepareLiveShellContent({
                   aria-label="Previous page"
                   className="btn-quiet size-10 px-0"
                   disabled={activePage === 1}
-                  onClick={() =>
-                    changePage(
-                      activePage - 1,
-                      pageCount,
-                      setActivePage,
-                      setSelectedFieldId,
-                      setArmedTool,
-                    )
-                  }
+                  onClick={() => goToPage(activePage - 1)}
                   type="button"
                 >
                   <ChevronLeftIcon className="size-4" />
@@ -1053,15 +1177,7 @@ function PrepareLiveShellContent({
                   aria-label="Next page"
                   className="btn-quiet size-10 px-0"
                   disabled={activePage === pageCount}
-                  onClick={() =>
-                    changePage(
-                      activePage + 1,
-                      pageCount,
-                      setActivePage,
-                      setSelectedFieldId,
-                      setArmedTool,
-                    )
-                  }
+                  onClick={() => goToPage(activePage + 1)}
                   type="button"
                 >
                   <ChevronRightIcon className="size-4" />
@@ -1070,11 +1186,20 @@ function PrepareLiveShellContent({
 
               <div className="flex justify-center lg:justify-end">
                 <SaveStatusIndicator
-                  onRetrySave={() =>
-                    void persistFields(currentFieldsRef.current)
-                  }
-                  saveError={saveError}
-                  saveState={saveState}
+                  onRetrySave={() => {
+                    if (emeterai.saveState === "error") {
+                      void emeterai.retry();
+                    }
+
+                    if (
+                      saveState === "error" ||
+                      emeterai.saveState !== "error"
+                    ) {
+                      void persistFields(currentFieldsRef.current);
+                    }
+                  }}
+                  saveError={shownSaveError}
+                  saveState={shownSaveState}
                 />
               </div>
             </div>
@@ -1121,7 +1246,7 @@ function PrepareLiveShellContent({
           <div className="panel overflow-hidden rounded-[1.25rem]">
             <div
               className={`relative overflow-auto p-3 sm:p-6 ${
-                zoomLevel > DEFAULT_DOCUMENT_ZOOM_LEVEL && !armedTool
+                zoomLevel > DEFAULT_DOCUMENT_ZOOM_LEVEL && !isPlacing
                   ? isDocumentPanning
                     ? "cursor-grabbing"
                     : "cursor-grab"
@@ -1187,7 +1312,20 @@ function PrepareLiveShellContent({
                       </button>
                     ) : null}
 
-                    {fields.length === 0 ? (
+                    {isEmeteraiArmed && !armedTool ? (
+                      <button
+                        aria-label={`Place the e-Meterai on page ${activePage}`}
+                        className="absolute inset-0 z-10 cursor-copy bg-transparent"
+                        onClick={placeEmeterai}
+                        type="button"
+                      >
+                        <span className="sr-only">
+                          Place the e-Meterai on the document page
+                        </span>
+                      </button>
+                    ) : null}
+
+                    {fields.length === 0 && !emeteraiOnPage ? (
                       <div className="absolute inset-0 z-1 flex items-center justify-center px-6">
                         <div className="max-w-[300px] rounded-[1.25rem] border-2 border-dashed border-(--border-strong) bg-white/92 px-6 py-7 text-center">
                           <p className="text-lg font-extrabold tracking-[-0.02em] text-(--fg)">
@@ -1232,6 +1370,7 @@ function PrepareLiveShellContent({
                           }
                           onSelect={() => {
                             setArmedTool(null);
+                            setIsEmeteraiArmed(false);
                             setSelectedSignerId(field.signerId);
                             setSelectedFieldId(field.id);
                           }}
@@ -1239,6 +1378,35 @@ function PrepareLiveShellContent({
                         />
                       );
                     })}
+
+                    {emeteraiOnPage ? (
+                      <InteractivePlacedField
+                        coordinateScale={1}
+                        field={{
+                          height: emeteraiOnPage.height,
+                          required: true,
+                          type: "emeterai",
+                          width: emeteraiOnPage.width,
+                          x: emeteraiOnPage.x,
+                          y: emeteraiOnPage.y,
+                        }}
+                        isSelected={isEmeteraiSelected}
+                        label="e-Meterai"
+                        onInteractionChange={(isActive) => {
+                          setIsFieldInteracting(isActive);
+                          emeterai.setInteracting(isActive);
+                        }}
+                        onMove={emeterai.moveBy}
+                        onResize={() => undefined}
+                        onSelect={() => {
+                          setArmedTool(null);
+                          setIsEmeteraiArmed(false);
+                          setSelectedFieldId(EMETERAI_SELECTION_ID);
+                        }}
+                        resizable={false}
+                        signer={emeteraiBoxStyle}
+                      />
+                    ) : null}
 
                     {armedTool ? (
                       <div className="pointer-events-none absolute inset-x-4 bottom-4 z-11 rounded-2xl bg-white/95 px-4 py-3 shadow-(--shadow-lift) ring-1 ring-[rgb(var(--accent-rgb)/0.18)] sm:inset-x-6 sm:bottom-6">
@@ -1258,6 +1426,23 @@ function PrepareLiveShellContent({
                         </p>
                       </div>
                     ) : null}
+
+                    {isEmeteraiArmed && !armedTool ? (
+                      <div className="pointer-events-none absolute inset-x-4 bottom-4 z-11 rounded-2xl bg-white/95 px-4 py-3 shadow-(--shadow-lift) ring-1 ring-[rgb(var(--accent-rgb)/0.18)] sm:inset-x-6 sm:bottom-6">
+                        <p className="text-[0.8125rem] font-bold text-(--accent-ink)">
+                          Ready to place
+                        </p>
+                        <p className="mt-1 text-sm text-(--secondary)">
+                          Click the page to place the{" "}
+                          <span className="font-semibold text-(--fg)">
+                            e-Meterai
+                          </span>
+                          {emeterai.placement
+                            ? `. It moves here from page ${String(emeterai.placement.page)}.`
+                            : "."}
+                        </p>
+                      </div>
+                    ) : null}
                   </div>
                 </div>
               </div>
@@ -1273,6 +1458,12 @@ function PrepareLiveShellContent({
                 key={selectedField.id}
                 signers={signers}
               />
+            </div>
+          ) : null}
+
+          {isEmeteraiSelected ? (
+            <div className="panel rounded-[1.25rem] p-4 lg:hidden">
+              {renderEmeteraiInspector()}
             </div>
           ) : null}
 
@@ -1297,6 +1488,8 @@ function PrepareLiveShellContent({
                     key={selectedField.id}
                     signers={signers}
                   />
+                ) : isEmeteraiSelected ? (
+                  renderEmeteraiInspector()
                 ) : (
                   <EmptyFieldInspector
                     armedTool={armedTool}
@@ -1317,15 +1510,9 @@ function PrepareLiveShellContent({
       {isMobileToolsOpen ? (
         <MobileFieldToolsSheet
           armedTool={armedTool}
+          emeteraiTool={emeteraiTool}
           onClose={() => setIsMobileToolsOpen(false)}
-          onSelectTool={(tool) =>
-            handleToolSelect(
-              tool,
-              setArmedTool,
-              setSelectedFieldId,
-              setIsMobileToolsOpen,
-            )
-          }
+          onSelectTool={selectFieldTool}
           returnFocusRef={openMobileToolsRef}
         />
       ) : null}
@@ -1347,6 +1534,12 @@ const fieldToolIcons: Record<PrepareFieldType, LucideIcon> = {
 
 type MobileFieldToolsSheetProps = {
   armedTool: PrepareFieldType | null;
+  /** The e-Meterai's tool, or null when e-Meterai is not set up here. */
+  emeteraiTool: {
+    isActive: boolean;
+    onSelect: () => void;
+    placedOnPage: number | null;
+  } | null;
   onClose: () => void;
   onSelectTool: (tool: PrepareFieldType) => void;
   returnFocusRef: RefObject<HTMLButtonElement | null>;
@@ -1361,6 +1554,7 @@ type MobileFieldToolsSheetProps = {
  */
 function MobileFieldToolsSheet({
   armedTool,
+  emeteraiTool,
   onClose,
   onSelectTool,
   returnFocusRef,
@@ -1475,6 +1669,12 @@ function MobileFieldToolsSheet({
               />
             ))}
           </div>
+          {emeteraiTool ? (
+            <div className="mt-5">
+              <p className="section-eyebrow mb-3">Document</p>
+              <EmeteraiToolButton {...emeteraiTool} />
+            </div>
+          ) : null}
         </div>
       </div>
     </div>

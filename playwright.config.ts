@@ -65,6 +65,15 @@ export default defineConfig({
         EIDEASY_CLIENT_ID: "test-client",
         EIDEASY_SECRET: "test-secret",
         EMAIL_DRIVER: "capture",
+        // e-Meterai is on, so the editor offers it. The account is made up
+        // and the service's addresses point at this machine, so no test can
+        // reach Peruri or spend a real meterai.
+        EMETERAI_BASE_BACKEND: `http://127.0.0.1:${String(providerPort)}/emeterai/backend`,
+        EMETERAI_BASE_FILEUPLOAD: `http://127.0.0.1:${String(providerPort)}/emeterai/fileupload`,
+        EMETERAI_BASE_STAMP: `http://127.0.0.1:${String(providerPort)}/emeterai/stamp`,
+        EMETERAI_BASE_STAMPV2: `http://127.0.0.1:${String(providerPort)}/emeterai/stampv2`,
+        EMETERAI_PASSWORD: "e2e-not-a-real-password",
+        EMETERAI_USER: "e2e@example.test",
         NEXT_TELEMETRY_DISABLED: "1",
         // The breach check calls an outside service; the test must not.
         PASSWORD_BREACH_CHECK: "off",

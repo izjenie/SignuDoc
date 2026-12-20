@@ -56,6 +56,8 @@ type InteractivePlacedFieldProps = {
   onMove: (deltaX: number, deltaY: number) => void;
   onResize: (corner: FieldResizeHandle, deltaX: number, deltaY: number) => void;
   onSelect: () => void;
+  /** False for a box of a fixed size: it can be moved but has no handles. */
+  resizable?: boolean;
   signer: {
     color: string;
     name: string;
@@ -84,6 +86,7 @@ export function InteractivePlacedField({
   onMove,
   onResize,
   onSelect,
+  resizable = true,
   signer,
 }: InteractivePlacedFieldProps) {
   const gestureRef = useRef<PointerGesture | null>(null);
@@ -246,7 +249,7 @@ export function InteractivePlacedField({
         </span>
       ) : null}
 
-      {isSelected
+      {isSelected && resizable
         ? resizeHandles.map((handle) => (
             <button
               aria-label={`Resize ${label} field from ${handle.corner}`}

@@ -3,6 +3,10 @@ import { notFound, redirect } from "next/navigation";
 import { PrepareLiveShell } from "@/components/envelopes/prepare-live-shell";
 import { getAuthSession } from "@/lib/auth/server";
 import { getDb } from "@/lib/db/connection";
+import {
+  getEmeteraiEditorStateForUser,
+  type EmeteraiEditorState,
+} from "@/lib/emeterai-placement";
 import { getPrepareEnvelopeDataForUser } from "@/lib/envelopes";
 
 type PrepareEnvelopePageProps = {
@@ -16,6 +20,7 @@ export default async function PrepareEnvelopePage({
 }: PrepareEnvelopePageProps) {
   const { id } = await params;
   let record: Awaited<ReturnType<typeof getPrepareEnvelopeDataForUser>> = null;
+  let emeterai: EmeteraiEditorState | null = null;
   let initialState: "error" | undefined;
   const session = await getAuthSession();
 
@@ -25,6 +30,13 @@ export default async function PrepareEnvelopePage({
           database: getDb(),
         })
       : null;
+    // Null unless e-Meterai is set up on this site.
+    emeterai =
+      session && record
+        ? await getEmeteraiEditorStateForUser(session.user.id, id, {
+            database: getDb(),
+          })
+        : null;
   } catch {
     initialState = "error";
   }
@@ -45,6 +57,7 @@ export default async function PrepareEnvelopePage({
 
   return (
     <PrepareLiveShell
+      emeterai={emeterai}
       envelopeId={id}
       initialState={initialState}
       key={id}
