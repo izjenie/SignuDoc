@@ -1,6 +1,11 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "buildCommand": "node db/migrate.mjs --optional && next build",
+  "git": {
+    "deploymentEnabled": {
+      "dev": false
+    }
+  },
   "crons": [
     {
       "path": "/api/internal/retention",
