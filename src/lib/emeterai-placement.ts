@@ -1,0 +1,237 @@
+import {
+  getDb,
+  queryOne,
+  withTransaction,
+  type DbExecutor,
+  type DbPool,
+} from "./db/connection.ts";
+import {
+  readEmeteraiConfig,
+  type EmeteraiMode,
+} from "./services/emeterai/config.ts";
+import {
+  EMETERAI_DOCUMENT_TYPES,
+  findEmeteraiDocumentType,
+  type EmeteraiDocumentType,
+} from "./services/emeterai/document-types.ts";
+import {
+  emeteraiBoxOnPage,
+  emeteraiPlacementSchema,
+} from "./services/emeterai/placement.ts";
+import {
+  deleteEmeteraiPlacement,
+  getEmeteraiPlacement,
+  saveEmeteraiPlacement,
+  type EmeteraiPlacementRecord,
+} from "./services/emeterai/store.ts";
+import type { EnvSource } from "./utils/env.ts";
+
+// What the sender does with a draft's e-Meterai: see it, place it, move it,
+// take it off. The envelope must be theirs and still a draft, checked under
+// the same row lock the field editor's saves take, so a placement cannot
+// change while the envelope is being sent.
+
+export class EmeteraiPlacementError extends Error {
+  readonly statusCode: number;
+
+  constructor(message: string, statusCode: number) {
+    super(message);
+    this.name = "EmeteraiPlacementError";
+    this.statusCode = statusCode;
+  }
+}
+
+/** The placement as the editor holds it. */
+export type EmeteraiPlacementView = {
+  documentType: string;
+  documentTypeName: string;
+  height: number;
+  page: number;
+  width: number;
+  x: number;
+  y: number;
+};
+
+/** What the prepare page needs to offer the e-Meterai. */
+export type EmeteraiEditorState = {
+  documentTypes: readonly EmeteraiDocumentType[];
+  mode: EmeteraiMode;
+  placement: EmeteraiPlacementView | null;
+};
+
+function toView(record: EmeteraiPlacementRecord): EmeteraiPlacementView {
+  return {
+    documentType: record.documentType,
+    documentTypeName: record.documentTypeName,
+    height: record.height,
+    page: record.page,
+    width: record.width,
+    x: record.x,
+    y: record.y,
+  };
+}
+
+/**
+ * The e-Meterai state for the sender's own envelope, or null when e-Meterai
+ * is not set up on this site or the envelope is not theirs.
+ */
+export async function getEmeteraiEditorStateForUser(
+  userId: string,
+  envelopeId: string,
+  {
+    database = getDb(),
+    env = process.env,
+  }: { database?: DbExecutor; env?: EnvSource } = {},
+): Promise<EmeteraiEditorState | null> {
+  const config = readEmeteraiConfig(env);
+
+  if (!config) {
+    return null;
+  }
+
+  const owned = await queryOne(
+    database,
+    `SELECT id FROM envelopes WHERE id = $1 AND user_id = $2`,
+    [envelopeId, userId],
+  );
+
+  if (!owned) {
+    return null;
+  }
+
+  const record = await getEmeteraiPlacement(envelopeId, database);
+
+  return {
+    documentTypes: EMETERAI_DOCUMENT_TYPES,
+    mode: config.mode,
+    placement: record ? toView(record) : null,
+  };
+}
+
+const placementInputSchema = emeteraiPlacementSchema.pick({
+  documentType: true,
+  documentTypeName: true,
+  page: true,
+  x: true,
+  y: true,
+});
+
+/**
+ * Places the e-Meterai on a draft, or moves it. The box's size is not the
+ * sender's to choose: it is the meterai's fixed size on the chosen page.
+ */
+export async function setDraftEmeteraiPlacement(
+  userId: string,
+  envelopeId: string,
+  input: unknown,
+  {
+    database = getDb(),
+    env = process.env,
+  }: { database?: DbPool; env?: EnvSource } = {},
+): Promise<EmeteraiPlacementView> {
+  if (!readEmeteraiConfig(env)) {
+    throw new EmeteraiPlacementError(
+      "e-Meterai is not set up on this site.",
+      409,
+    );
+  }
+
+  const parsed = placementInputSchema.parse(input);
+
+  if (!findEmeteraiDocumentType(parsed.documentType, parsed.documentTypeName)) {
+    throw new EmeteraiPlacementError(
+      "Choose a document type from the list.",
+      400,
+    );
+  }
+
+  return withTransaction(async (tx) => {
+    const envelope = await queryOne<{ status: string }>(
+      tx,
+      `SELECT status FROM envelopes
+        WHERE id = $1 AND user_id = $2
+        FOR NO KEY UPDATE`,
+      [envelopeId, userId],
+    );
+
+    if (!envelope) {
+      throw new EmeteraiPlacementError("Envelope not found.", 404);
+    }
+
+    if (envelope.status !== "draft") {
+      throw new EmeteraiPlacementError(
+        "Only draft envelopes can be updated.",
+        409,
+      );
+    }
+
+    const page = await queryOne<{ heightPt: number; widthPt: number }>(
+      tx,
+      `SELECT width_pt AS "widthPt", height_pt AS "heightPt"
+         FROM envelope_pages
+        WHERE envelope_id = $1 AND page_number = $2`,
+      [envelopeId, parsed.page],
+    );
+
+    if (!page) {
+      throw new EmeteraiPlacementError(
+        "The e-Meterai must be placed on an existing page in this document.",
+        400,
+      );
+    }
+
+    const box = emeteraiBoxOnPage(page, { x: parsed.x, y: parsed.y });
+
+    await saveEmeteraiPlacement(
+      envelopeId,
+      {
+        documentType: parsed.documentType,
+        documentTypeName: parsed.documentTypeName,
+        page: parsed.page,
+        ...box,
+      },
+      tx,
+    );
+
+    const saved = await getEmeteraiPlacement(envelopeId, tx);
+
+    if (!saved) {
+      throw new EmeteraiPlacementError(
+        "The e-Meterai could not be saved.",
+        500,
+      );
+    }
+
+    return toView(saved);
+  }, database);
+}
+
+/** Takes the e-Meterai off a draft. Nothing happens when it has none. */
+export async function clearDraftEmeteraiPlacement(
+  userId: string,
+  envelopeId: string,
+  { database = getDb() }: { database?: DbPool } = {},
+): Promise<void> {
+  await withTransaction(async (tx) => {
+    const envelope = await queryOne<{ status: string }>(
+      tx,
+      `SELECT status FROM envelopes
+        WHERE id = $1 AND user_id = $2
+        FOR NO KEY UPDATE`,
+      [envelopeId, userId],
+    );
+
+    if (!envelope) {
+      throw new EmeteraiPlacementError("Envelope not found.", 404);
+    }
+
+    if (envelope.status !== "draft") {
+      throw new EmeteraiPlacementError(
+        "Only draft envelopes can be updated.",
+        409,
+      );
+    }
+
+    await deleteEmeteraiPlacement(envelopeId, tx);
+  }, database);
+}

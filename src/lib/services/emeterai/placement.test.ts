@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  DEFAULT_EMETERAI_BOX,
+  emeteraiBoxOnPage,
   emeteraiPlacementSchema,
   placementToStampBox,
 } from "./placement.ts";
@@ -23,14 +23,25 @@ test("placementToStampBox maps a normalized rect to PDF-point corners", () => {
   });
 });
 
-test("placementToStampBox keeps the lower-left below the upper-right (y up)", () => {
-  const box = placementToStampBox(
-    { ...DEFAULT_EMETERAI_BOX, page: 1 },
-    { heightPt: 842, widthPt: 595 },
+test("emeteraiBoxOnPage is a 100pt square on any page size", () => {
+  const a4 = { heightPt: 842, widthPt: 595 };
+  const box = emeteraiBoxOnPage(a4);
+  const stamp = placementToStampBox({ ...box, page: 1 }, a4);
+
+  assert.equal(Math.round(stamp.visURX - stamp.visLLX), 100);
+  assert.equal(Math.round(stamp.visURY - stamp.visLLY), 100);
+  // Lower-left below upper-right (y up).
+  assert.ok(stamp.visURY > stamp.visLLY);
+});
+
+test("emeteraiBoxOnPage keeps the box on the page", () => {
+  const box = emeteraiBoxOnPage(
+    { heightPt: 792, widthPt: 612 },
+    { x: 0.99, y: 0.99 },
   );
 
-  assert.ok(box.visURX > box.visLLX);
-  assert.ok(box.visURY > box.visLLY);
+  assert.ok(box.x + box.width <= 1);
+  assert.ok(box.y + box.height <= 1);
 });
 
 test("placementToStampBox carries the page through", () => {
@@ -45,6 +56,7 @@ test("placementToStampBox carries the page through", () => {
 test("emeteraiPlacementSchema accepts a valid placement", () => {
   const parsed = emeteraiPlacementSchema.parse({
     documentType: "4b",
+    documentTypeName: "Dokumen pelunasan utang (lebih dari 5 juta)",
     height: 0.12,
     page: 1,
     width: 0.18,
@@ -60,6 +72,7 @@ test("emeteraiPlacementSchema rejects out-of-range and empty values", () => {
   assert.throws(() =>
     emeteraiPlacementSchema.parse({
       documentType: "4b",
+      documentTypeName: "Surat Perjanjian",
       height: 0.1,
       page: 0,
       width: 0.1,
@@ -70,6 +83,7 @@ test("emeteraiPlacementSchema rejects out-of-range and empty values", () => {
   assert.throws(() =>
     emeteraiPlacementSchema.parse({
       documentType: "",
+      documentTypeName: "Surat Perjanjian",
       height: 0.1,
       page: 1,
       width: 0.1,

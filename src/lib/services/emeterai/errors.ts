@@ -3,8 +3,8 @@
 // Every endpoint answers with a `statusCode` string; "00" is success and the
 // rest are failures whose meaning depends on the endpoint. EmeteraiError keeps
 // the raw code and the endpoint so callers can act on a specific one — above
-// all "kuota habis" on serial-number generation, which the "e-meterai
-// tertunda" fallback relies on.
+// all an exhausted quota on serial-number generation, which the "e-Meterai
+// pending" fallback relies on.
 
 export type EmeteraiEndpoint =
   | "login"
@@ -20,40 +20,40 @@ export const QUOTA_EXHAUSTED_CODE = "93";
 
 const MESSAGES: Partial<Record<EmeteraiEndpoint, Record<string, string>>> = {
   login: {
-    "05": "Email atau kata sandi akun e-Meterai salah.",
-    "07": "Akun e-Meterai belum diverifikasi.",
-    "09": "Login e-Meterai gagal.",
-    "25": "Email atau kata sandi akun e-Meterai salah.",
-    "99": "Peruri sedang bermasalah (internal server error).",
+    "05": "The e-Meterai account email or password is wrong.",
+    "07": "The e-Meterai account has not been verified yet.",
+    "09": "Signing in to the e-Meterai service failed.",
+    "25": "The e-Meterai account email or password is wrong.",
+    "99": "Peruri's e-Meterai service had an internal error.",
   },
   uploadDoc: {
-    "01": "Token e-Meterai ditolak. Akun mungkin belum diaktifkan untuk layanan On-Cloud.",
-    "99": "Peruri sedang bermasalah saat mengunggah dokumen.",
+    "01": "Peruri refused the e-Meterai login token. The account may not be enabled for the On-Cloud service.",
+    "99": "Peruri's e-Meterai service had an error while taking the document.",
   },
   generateSerialNumber: {
-    "01": "Token e-Meterai tidak valid.",
-    "90": "Ada data wajib yang kosong untuk generate nomor seri.",
-    "91": "Akun e-Meterai tidak aktif.",
-    "92": "Akun e-Meterai tidak ditemukan.",
-    [QUOTA_EXHAUSTED_CODE]: "Kuota e-Meterai tidak mencukupi.",
-    "94": "Kode jenis dokumen tidak dikenal.",
-    "96": "Format tanggal dokumen salah (harus YYYY-MM-DD).",
-    "99": "Peruri sedang bermasalah saat generate nomor seri.",
+    "01": "Peruri refused the e-Meterai login token.",
+    "90": "A required value was missing when asking for an e-Meterai serial number.",
+    "91": "The e-Meterai account is not active.",
+    "92": "The e-Meterai account was not found.",
+    [QUOTA_EXHAUSTED_CODE]: "The e-Meterai quota has run out.",
+    "94": "Peruri does not know this document type.",
+    "96": "The document date must be in the form YYYY-MM-DD.",
+    "99": "Peruri's e-Meterai service had an error while making a serial number.",
   },
   stamp: {
-    "01": "Token e-Meterai tidak valid.",
-    "07": "Nomor seri e-Meterai tidak valid.",
-    "90": "Ada data wajib yang kosong untuk pembubuhan.",
-    "91": "Profil sertifikat pembubuhan tidak ditemukan.",
-    "92": "Peruri gagal memproses dokumen saat pembubuhan.",
-    "93": "Peruri gagal membaca rantai sertifikat.",
-    "94": "Peruri gagal membaca sertifikat.",
-    "97": "Peruri sedang bermasalah saat pembubuhan.",
-    "99": "Peruri sedang bermasalah saat pembubuhan.",
+    "01": "Peruri refused the e-Meterai login token.",
+    "07": "Peruri refused the e-Meterai serial number.",
+    "90": "A required value was missing when affixing the e-Meterai.",
+    "91": "Peruri could not find the e-Meterai signing profile.",
+    "92": "Peruri could not process the document while affixing the e-Meterai.",
+    "93": "Peruri could not read the e-Meterai certificate chain.",
+    "94": "Peruri could not read the e-Meterai certificate.",
+    "97": "Peruri's e-Meterai service had an error while affixing the e-Meterai.",
+    "99": "Peruri's e-Meterai service had an error while affixing the e-Meterai.",
   },
   listDocumentTypes: {
-    "01": "Daftar jenis dokumen tidak ditemukan.",
-    "99": "Peruri sedang bermasalah saat mengambil jenis dokumen.",
+    "01": "Peruri returned no document types.",
+    "99": "Peruri's e-Meterai service had an error while listing document types.",
   },
 };
 
@@ -70,7 +70,7 @@ export class EmeteraiError extends Error {
   ) {
     const friendly =
       MESSAGES[endpoint]?.[code] ??
-      `Panggilan e-Meterai (${endpoint}) gagal dengan kode ${code}.`;
+      `The e-Meterai service (${endpoint}) failed with code ${code}.`;
 
     super(friendly, { cause: options.cause });
     this.name = "EmeteraiError";

@@ -6,6 +6,7 @@ import {
   normalizedSizeSchema,
 } from "../../schemas/common.ts";
 import {
+  clampNormalizedFieldRect,
   normalizedRectToPdfRect,
   type NormalizedFieldRect,
 } from "../../utils/pdf-coords.ts";
@@ -18,6 +19,8 @@ import type { StampBox } from "./client.ts";
 export const emeteraiPlacementSchema = z.object({
   /** Tax code of the document type (`namadoc`), e.g. "4b". From listDocumentTypes. */
   documentType: z.string().trim().min(1).max(8),
+  /** The type's name as chosen (several names share one code), e.g. "Surat Perjanjian". */
+  documentTypeName: z.string().trim().min(1).max(120),
   envelopeId: idSchema.optional(),
   height: normalizedSizeSchema,
   /** 1-based page the stamp sits on. */
@@ -31,15 +34,27 @@ export const emeteraiPlacementSchema = z.object({
 export type EmeteraiPlacement = z.infer<typeof emeteraiPlacementSchema>;
 
 /**
- * A sensible default box for a fresh placement: a roughly meterai-sized square
- * near the top-left of the page. The editor moves and resizes it from here.
+ * The side of the meterai's box, in PDF points. Peruri's sample stamp call
+ * uses a 100pt square, and its own portal lets the meterai be moved but not
+ * resized, so the editor does the same: the box has this size on every page.
  */
-export const DEFAULT_EMETERAI_BOX: NormalizedFieldRect = {
-  height: 0.12,
-  width: 0.18,
-  x: 0.08,
-  y: 0.08,
-};
+export const EMETERAI_BOX_SIZE_PT = 100;
+
+/**
+ * The meterai's box on a page of this size, as fractions of the page, with
+ * its top-left corner at (x, y) or as near as fits on the page.
+ */
+export function emeteraiBoxOnPage(
+  page: { heightPt: number; widthPt: number },
+  corner: { x: number; y: number } = { x: 0.08, y: 0.08 },
+): NormalizedFieldRect {
+  return clampNormalizedFieldRect({
+    height: Math.min(1, EMETERAI_BOX_SIZE_PT / page.heightPt),
+    width: Math.min(1, EMETERAI_BOX_SIZE_PT / page.widthPt),
+    x: corner.x,
+    y: corner.y,
+  });
+}
 
 function round(value: number): number {
   return Math.round(value * 100) / 100;
