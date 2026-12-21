@@ -19,7 +19,6 @@ import {
   useState,
   type Dispatch,
   type PointerEvent as ReactPointerEvent,
-  type MutableRefObject,
   type RefObject,
   type MouseEvent,
   type SetStateAction,
@@ -71,6 +70,7 @@ import {
   resizeFieldRectFromHandle,
   type FieldResizeHandle,
 } from "@/lib/utils/pdf-coords";
+import { createRandomId } from "@/lib/utils/random-id";
 import {
   EMETERAI_SELECTION_ID,
   EmeteraiInspector,
@@ -271,11 +271,7 @@ function isSameChoice(field: PrepareField, other: PrepareField) {
 
 /** An id for a radio group, or for a button added to one. */
 function newLocalId() {
-  return typeof window !== "undefined" &&
-    "crypto" in window &&
-    typeof window.crypto.randomUUID === "function"
-    ? window.crypto.randomUUID()
-    : `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return createRandomId();
 }
 
 const genericSubmitError = "Something went wrong. Please try again.";
@@ -536,7 +532,6 @@ function PrepareLiveShellContent({
   // letting it overwrite a newer one (a save still on its way from a page
   // the sender left, landing after one made when they came back).
   const fieldsRevisionRef = useRef(record.fieldsRevision);
-  const fieldCounterRef = useRef(initialFields.length);
   const persistFieldsRef = useRef<
     (nextFields: readonly PrepareField[]) => Promise<PersistFieldsResult>
   >(async () => ({
@@ -1296,7 +1291,6 @@ function PrepareLiveShellContent({
                             event,
                             activePage,
                             armedTool,
-                            fieldCounterRef,
                             selectedSignerId,
                             setArmedTool,
                             setFields,
@@ -2112,7 +2106,6 @@ function placeField(
   event: MouseEvent<HTMLButtonElement>,
   activePage: number,
   armedTool: PrepareFieldType,
-  fieldCounterRef: MutableRefObject<number>,
   selectedSignerId: string,
   setArmedTool: Dispatch<SetStateAction<PrepareFieldType | null>>,
   setFields: Dispatch<SetStateAction<PrepareField[]>>,
@@ -2129,16 +2122,12 @@ function placeField(
     viewportWidth: pageRect.width,
   });
 
-  fieldCounterRef.current += 1;
   const nextField: PrepareField = {
     ...nextRect,
     // A radio button starts a group of its own; more are added from the
     // inspector.
     groupId: tool.type === "radio" ? newLocalId() : undefined,
-    id:
-      typeof window !== "undefined" && "crypto" in window
-        ? window.crypto.randomUUID()
-        : `field-${fieldCounterRef.current}`,
+    id: createRandomId(),
     label: tool.type === "radio" ? "Option 1" : undefined,
     options: tool.type === "dropdown" ? [] : undefined,
     page: activePage,
