@@ -37,6 +37,7 @@ import {
   suggestEnvelopeTitle,
   validateEnvelopeTitle,
 } from "@/lib/upload-validation";
+import { createRandomId } from "@/lib/utils/random-id";
 
 const envelopeSteps = ["Upload", "Signers", "Place fields", "Review"];
 const MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024;
@@ -280,7 +281,7 @@ async function createDraftFromDirectUpload(input: {
   uploadPrefix: string;
 }) {
   const { uploadPresigned } = await import("@vercel/blob/client");
-  const uploadKey = `${input.uploadPrefix}${crypto.randomUUID()}.pdf`;
+  const uploadKey = `${input.uploadPrefix}${createRandomId()}.pdf`;
 
   await uploadPresigned(uploadKey, input.file, {
     access: "private",

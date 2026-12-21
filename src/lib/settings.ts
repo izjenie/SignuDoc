@@ -7,6 +7,7 @@ import {
   queryOne,
   withTransaction,
 } from "./db/connection.ts";
+import type { EmeteraiMode } from "./services/emeterai/config.ts";
 import {
   evaluateSignup,
   type SignupDecision,
@@ -39,6 +40,11 @@ export type AppSettings = {
    */
   consentDisclosure: string | null;
   emailReadyAt: number | null;
+  /**
+   * When the e-Meterai is affixed, or null when no administrator has
+   * chosen. See emeterai-settings.ts.
+   */
+  emeteraiMode: EmeteraiMode | null;
   /**
    * A short hash of the install's logo, or null when it has none. The logo
    * itself is read and written in brand-logo.ts, never here.
@@ -112,6 +118,7 @@ type AppSettingsRow = {
   brand_color: string | null;
   consent_disclosure: string | null;
   email_ready_at: number | null;
+  emeterai_mode: EmeteraiMode | null;
   logo_hash: string | null;
   organization_name: string | null;
   part11_mode: boolean;
@@ -153,6 +160,7 @@ const LATER_SETTINGS_COLUMNS = [
   ["session_idle_minutes", "session_max_hours"], // 20261117100000_session_controls
   ["consent_disclosure"], // 20261119130000_consent_disclosure
   ["allowed_emails"], // 20261220100000_allowed_emails
+  ["emeterai_mode"], // 20261220130000_emeterai_mode
 ] as const;
 
 type LaterSettingsColumn = (typeof LATER_SETTINGS_COLUMNS)[number][number];
@@ -180,6 +188,7 @@ const UNSET_SETTINGS: AppSettings = {
   brandColor: null,
   consentDisclosure: null,
   emailReadyAt: null,
+  emeteraiMode: null,
   logoVersion: null,
   organizationName: null,
   part11Mode: false,
@@ -260,6 +269,7 @@ function mapSettingsRow(row: StoredSettingsRow): AppSettings {
     brandColor: row.brand_color ?? null,
     consentDisclosure: row.consent_disclosure ?? null,
     emailReadyAt: row.email_ready_at,
+    emeteraiMode: row.emeterai_mode ?? null,
     logoVersion: row.logo_hash ?? null,
     organizationName: row.organization_name,
     part11Mode: row.part11_mode ?? false,
@@ -445,10 +455,11 @@ async function saveSettingsLocked(
         session_max_hours,
         consent_disclosure,
         allowed_emails,
+        emeterai_mode,
         created_at,
         updated_at
       )
-      values (true, $1, $2, $3, $4, $5, $6, $7, $8, $9, $11, $12, $13, $14, $15, $16, $17, $18, $10, $10)
+      values (true, $1, $2, $3, $4, $5, $6, $7, $8, $9, $11, $12, $13, $14, $15, $16, $17, $18, $19, $10, $10)
       on conflict (id) do update set
         allowed_email_domains = excluded.allowed_email_domains,
         email_ready_at = excluded.email_ready_at,
@@ -467,6 +478,7 @@ async function saveSettingsLocked(
         session_max_hours = excluded.session_max_hours,
         consent_disclosure = excluded.consent_disclosure,
         allowed_emails = excluded.allowed_emails,
+        emeterai_mode = excluded.emeterai_mode,
         updated_at = excluded.updated_at
       returning ${SETTINGS_COLUMNS}
     `,
@@ -489,6 +501,7 @@ async function saveSettingsLocked(
       next.sessionMaxHours,
       next.consentDisclosure,
       next.allowedEmails,
+      next.emeteraiMode,
     ],
   );
 

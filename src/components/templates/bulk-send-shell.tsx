@@ -35,6 +35,7 @@ import {
   signatureMeanings,
   type SignatureMeaning,
 } from "@/lib/types/domain";
+import { createRandomId } from "@/lib/utils/random-id";
 
 type BulkSendRequest = {
   copyRecipients: { email: string; name: string }[] | undefined;
@@ -100,7 +101,7 @@ function downloadResults(
 }
 
 function newBulkSendBatchKey(): string {
-  return crypto.randomUUID();
+  return createRandomId();
 }
 
 function csvColumnHelp(roleNames: readonly string[]): string {

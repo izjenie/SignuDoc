@@ -73,6 +73,21 @@ export const signingPayloadSchema = z.object({
   /** Checks, as the signer types, that an answer fits its box. */
   fieldFitUrl: z.string().trim().min(1),
   documentUrl: z.string().trim().min(1),
+  /**
+   * Set when an e-Meterai goes on the document after everyone has signed
+   * and the sender chose to show where: the signer sees a marked box there.
+   * It is a note on the page, not an e-Meterai.
+   */
+  emeteraiPlaceholder: z
+    .object({
+      height: z.number(),
+      page: z.number().int().positive(),
+      width: z.number(),
+      x: z.number(),
+      y: z.number(),
+    })
+    .nullable()
+    .optional(),
   envelopeId: idSchema,
   envelopeTitle: envelopeTitleSchema,
   pageCount: z.number().int().positive(),

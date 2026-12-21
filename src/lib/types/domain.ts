@@ -87,6 +87,8 @@ export const auditEventTypes = [
   "signer_corrected",
   "approved",
   "rejected",
+  "emeterai_affixed",
+  "emeterai_skipped",
 ] as const;
 
 /**

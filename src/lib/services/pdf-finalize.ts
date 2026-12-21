@@ -1922,7 +1922,13 @@ function buildAuditLines(input: {
   for (const event of auditEvents) {
     const actorLabel = describeAuditActor(event);
     const eventLabel =
-      event.event === "signer_corrected" ? "Signer corrected" : event.event;
+      event.event === "signer_corrected"
+        ? "Signer corrected"
+        : event.event === "emeterai_affixed"
+          ? "e-Meterai affixed"
+          : event.event === "emeterai_skipped"
+            ? "Finished without e-Meterai"
+            : event.event;
 
     pushParagraph(
       `${formatAuditTimestamp(event.createdAt)} | ${eventLabel} | ${actorLabel}`,
@@ -2241,6 +2247,26 @@ function describeEventEvidence(event: AuditEventRecord): string[] {
 
   if (event.event === "signer_corrected") {
     details.push(describeSignerCorrectedEvent(metadata));
+  }
+
+  if (event.event === "emeterai_affixed") {
+    if (metadata.beforeSigning === true) {
+      details.push("affixed before signing");
+    }
+
+    if (typeof metadata.serialNumber === "string") {
+      details.push(`serial number ${metadata.serialNumber}`);
+    }
+
+    if (typeof metadata.documentTypeName === "string") {
+      details.push(`document type: ${metadata.documentTypeName}`);
+    }
+
+    if (typeof metadata.unstampedPdfSha256 === "string") {
+      details.push(
+        `signed PDF before the e-Meterai, SHA-256 ${metadata.unstampedPdfSha256}`,
+      );
+    }
   }
 
   if (event.event === "verified" && typeof metadata.method === "string") {
@@ -2686,9 +2712,17 @@ export async function finalizeEnvelope(
   },
   {
     seal,
+    signedPdf: givenSignedPdf,
     signedRevision,
     storageService = createStorageService(),
   }: SealOption & {
+    /**
+     * The signed document, already made and sealed by the caller. Given
+     * when the source cannot be drawn on and saved again: it carries an
+     * e-Meterai affixed before signing, and the signers' answers and the
+     * seal were added on top of it (see emeterai-affix.ts).
+     */
+    signedPdf?: Uint8Array;
     /**
      * The last signer's revision, when the signers signed with their own
      * certificates: it is the signed document, and gets validation data.
@@ -2704,7 +2738,8 @@ export async function finalizeEnvelope(
   };
   const signedPdfBytes = signedRevision
     ? await finishSignerSignedPdf(signedRevision)
-    : await renderFinalizedEnvelopePdf(
+    : (givenSignedPdf ??
+      (await renderFinalizedEnvelopePdf(
         {
           auditEvents: input.auditEvents,
           completedAt: generatedAt,
@@ -2719,7 +2754,7 @@ export async function finalizeEnvelope(
           seal,
           storageService,
         },
-      );
+      )));
   const signedPdfSha256 = sha256Hex(signedPdfBytes);
   const completedEnvelope = {
     ...input.envelope,

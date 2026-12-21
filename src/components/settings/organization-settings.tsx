@@ -7,6 +7,7 @@ import { FieldShell, ShellButton } from "@/components/shared/form-shell";
 import { ApiKeysPanel } from "@/components/settings/api-keys-panel";
 import { BrandingPanel } from "@/components/settings/branding-panel";
 import { EmbeddingPanel } from "@/components/settings/embedding-panel";
+import { EmeteraiPanel } from "@/components/settings/emeterai-panel";
 import { Part11Panel } from "@/components/settings/part11-panel";
 import { PeoplePanel } from "@/components/settings/people-panel";
 import { SecurityPanel } from "@/components/settings/security-panel";
@@ -28,6 +29,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import type { EmeteraiSettingsView } from "@/lib/emeterai-settings";
 import {
   CUSTOM_DISCLOSURE_LEGAL_NOTE,
   CUSTOM_DISCLOSURE_NOTICE,
@@ -48,6 +50,7 @@ const RESEND_DOMAINS_URL = "https://resend.com/domains";
 const RESEND_MARKETPLACE_URL = "https://vercel.com/marketplace/resend";
 
 type OrganizationSettingsProps = {
+  emeterai: EmeteraiSettingsView;
   initialSettings: OrganizationSettingsView;
 };
 
@@ -96,6 +99,7 @@ const signupModeOptions: Array<{
 ];
 
 export function OrganizationSettings({
+  emeterai,
   initialSettings,
 }: OrganizationSettingsProps) {
   const router = useRouter();
@@ -655,6 +659,8 @@ export function OrganizationSettings({
         {!values.hosted ? (
           <Part11Panel initialEnabled={values.part11Mode} />
         ) : null}
+
+        {!values.hosted ? <EmeteraiPanel initial={emeterai} /> : null}
 
         {!values.hosted ? <ApiKeysPanel /> : null}
 

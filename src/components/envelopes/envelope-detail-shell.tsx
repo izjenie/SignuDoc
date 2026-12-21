@@ -35,6 +35,8 @@ import {
   ENVELOPE_DEADLINE_DAY_OPTIONS,
   ENVELOPE_REMINDER_DAY_OPTIONS,
 } from "@/lib/types/domain";
+import type { EmeteraiEnvelopeStatus } from "@/lib/emeterai-placement";
+import { EmeteraiStatus } from "./emeterai-status";
 import { getSignerPalette } from "./signer-palette";
 
 /** A finished envelope an administrator has scheduled to be deleted. */
@@ -48,6 +50,8 @@ export type EnvelopeDeletionNotice = {
 type EnvelopeDetailShellProps = {
   /** An administrator may delete a finished envelope. */
   canDeleteFinished?: boolean;
+  /** How the envelope's e-Meterai stands, when it was sent with one. */
+  emeterai?: EmeteraiEnvelopeStatus | null;
   envelopeId: string;
   initialState?: "error" | "not-found";
   /**
@@ -152,6 +156,7 @@ const timelineToneClasses: Record<TimelineTone, string> = {
 
 export function EnvelopeDetailShell({
   canDeleteFinished = false,
+  emeterai,
   envelopeId,
   initialState,
   ownerLabel,
@@ -781,6 +786,14 @@ export function EnvelopeDetailShell({
               </p>
             ) : null}
           </div>
+        ) : null}
+
+        {emeterai ? (
+          <EmeteraiStatus
+            canAct={isOwnEnvelope}
+            envelopeId={envelopeId}
+            status={emeterai}
+          />
         ) : null}
 
         {reminderHelperText ? (

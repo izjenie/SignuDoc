@@ -71,6 +71,24 @@ import {
   signatureMeaningLabel,
 } from "./part11.ts";
 import { getBranding, readStoredSettings } from "./settings.ts";
+import {
+  abandonEmeteraiBeforeSending,
+  affixEmeteraiBeforeSending,
+  EMETERAI_MAX_PDF_BYTES,
+  EmeteraiAffixError,
+  type EmeteraiBeforeSending,
+} from "./emeterai-affix.ts";
+import {
+  emeteraiModeForEnvelope,
+  resolveEmeteraiMode,
+} from "./emeterai-settings.ts";
+import type { EnvSource } from "./utils/env.ts";
+import { isEmeteraiEnabled } from "./services/emeterai/config.ts";
+import {
+  getEmeteraiPlacement,
+  recordEmeteraiStamp,
+  setEmeteraiModeForEnvelope,
+} from "./services/emeterai/store.ts";
 import { type RecipientRole, type SignatureMeaning } from "./types/domain.ts";
 import { importPdfDocument } from "./services/document-import.ts";
 import {
@@ -208,6 +226,8 @@ type ExpectedRecipient = { email: string; name: string };
 
 type SendDraftEnvelopeOptions = {
   database?: DbPool;
+  /** Replaced in tests: where the e-Meterai account is read from. */
+  env?: EnvSource;
   /**
    * The people the caller confirmed. When given, the draft is sent only if
    * its signers, in signing order, and its copy recipients are exactly
@@ -604,6 +624,8 @@ const TIMELINE_TONE_MAP: Record<
   deadline_changed: "neutral",
   declined: "danger",
   email_sent: "neutral",
+  emeterai_affixed: "success",
+  emeterai_skipped: "neutral",
   expired: "danger",
   reauthentication_failed: "danger",
   reminded_auto: "neutral",
@@ -1895,6 +1917,16 @@ function buildTimelineDescription(event: AuditEventRecord): string {
         : "Email accepted for delivery";
     case "completed":
       return "Final signed PDF and certificate generated";
+    case "emeterai_affixed": {
+      const when =
+        event.metadata?.beforeSigning === true ? " before signing" : "";
+
+      return typeof event.metadata?.serialNumber === "string"
+        ? `e-Meterai affixed${when}, serial number ${event.metadata.serialNumber}`
+        : `e-Meterai affixed${when}`;
+    }
+    case "emeterai_skipped":
+      return "Finished without the e-Meterai by the sender";
     case "voided":
       return declineReason
         ? `Envelope voided by sender — ${declineReason}`
@@ -2784,7 +2816,11 @@ export async function sendDraftEnvelope(
   userId: string,
   envelopeId: string,
   input: SendDraftEnvelopeInput,
-  { database = getDb(), expectedRecipients }: SendDraftEnvelopeOptions = {},
+  {
+    database = getDb(),
+    env = process.env,
+    expectedRecipients,
+  }: SendDraftEnvelopeOptions = {},
 ): Promise<SendDraftEnvelopeResult> {
   const envelope = await getEnvelopeByIdForUser(userId, envelopeId, database);
 
@@ -2794,6 +2830,24 @@ export async function sendDraftEnvelope(
 
   if (envelope.status !== "draft") {
     throw new EnvelopeMutationError("Only draft envelopes can be sent.", 409);
+  }
+
+  // When the e-Meterai is affixed on this install, for an envelope that has
+  // one placed. Null when the install has no e-Meterai account: a placement
+  // left from when it had one is then ignored.
+  const installEmeteraiMode = isEmeteraiEnabled(env)
+    ? resolveEmeteraiMode(await readStoredSettings(database), env)
+    : null;
+
+  if (
+    installEmeteraiMode &&
+    envelope.sourcePdfSizeBytes > EMETERAI_MAX_PDF_BYTES &&
+    (await getEmeteraiPlacement(envelopeId, database))
+  ) {
+    throw new EnvelopeMutationError(
+      "The e-Meterai service takes documents up to 10 MB. Take the e-Meterai off this envelope, or use a smaller file.",
+      400,
+    );
   }
 
   const checkedParties = await readDraftParties(envelopeId, database);
@@ -2852,6 +2906,9 @@ export async function sendDraftEnvelope(
   // In Part 11 mode each signer signs with their own verified account, and
   // the envelope keeps that rule even if the mode is turned off later.
   const part11 = (await readStoredSettings(database))?.part11Mode ?? false;
+  const emeteraiMode = installEmeteraiMode
+    ? emeteraiModeForEnvelope(installEmeteraiMode, { part11 })
+    : null;
 
   // Signatures in the signers' own names need the install's signing
   // provider. Part 11 envelopes are signed with the signers' accounts, and
@@ -3027,6 +3084,8 @@ export async function sendDraftEnvelope(
   const sentAt = Math.floor(Date.now() / 1000);
   const expiresAt = deadlineFromDays(sentAt, input.expiresInDays);
   const issuedLinks = new Map<string, IssuedSigningLink>();
+  // Set in the transaction: this envelope goes out with an e-Meterai placed.
+  let emeteraiPlaced = false;
 
   for (const signer of firstSigners) {
     issuedLinks.set(
@@ -3036,6 +3095,32 @@ export async function sendDraftEnvelope(
         issuedAt: sentAt,
       }),
     );
+  }
+
+  // Mode "before": the e-Meterai goes on now, so the signers are sent the
+  // document with it. Done last of all, since it uses one from the quota,
+  // and outside the transaction, which must not wait on Peruri. Nothing
+  // comes between it and the transaction that could leave the stamped file
+  // behind unrecorded.
+  let stampedBefore: EmeteraiBeforeSending | null = null;
+
+  if (emeteraiMode === "before") {
+    try {
+      stampedBefore = await affixEmeteraiBeforeSending(envelope, sentAt, {
+        database,
+        env,
+        storageService,
+      });
+    } catch (error) {
+      if (error instanceof EmeteraiAffixError) {
+        throw new EnvelopeMutationError(
+          `The envelope was not sent: its e-Meterai could not be affixed. ${error.message}`,
+          502,
+        );
+      }
+
+      throw error;
+    }
   }
 
   try {
@@ -3068,6 +3153,51 @@ export async function sendDraftEnvelope(
         throw new EnvelopeMutationError(
           "This envelope has already been sent.",
           409,
+        );
+      }
+
+      // Fixed now, with the envelope's row held (a draft's e-Meterai is
+      // placed under the same lock): a later change of the setting does
+      // not change the rules an envelope went out under.
+      emeteraiPlaced =
+        emeteraiMode !== null &&
+        (await setEmeteraiModeForEnvelope(envelopeId, emeteraiMode, tx));
+
+      if (emeteraiMode === "before" && emeteraiPlaced) {
+        const placed = await getEmeteraiPlacement(envelopeId, tx);
+        const stamped = stampedBefore?.placement;
+
+        // The e-Meterai is on the document where it was placed when the
+        // send began. Placed, moved or changed since (from another tab),
+        // the document sent would not be the one the draft shows.
+        if (
+          !placed ||
+          !stampedBefore ||
+          !stamped ||
+          placed.page !== stamped.page ||
+          placed.x !== stamped.x ||
+          placed.y !== stamped.y ||
+          placed.documentType !== stamped.documentType
+        ) {
+          throw new EnvelopeMutationError(
+            "This envelope was changed while it was being sent. Check it and send it again.",
+            409,
+          );
+        }
+
+        // The stamped document is what every signature is added to.
+        await tx.query(
+          `
+            UPDATE envelopes
+            SET revision_key = $1, revision_sha256 = $2
+            WHERE id = $3
+          `,
+          [stampedBefore.base.key, stampedBefore.base.sha256, envelopeId],
+        );
+        await recordEmeteraiStamp(
+          envelopeId,
+          { serialNumber: stampedBefore.serialNumber, stampedAt: sentAt },
+          tx,
         );
       }
 
@@ -3221,6 +3351,7 @@ export async function sendDraftEnvelope(
           metadata: {
             ...(input.apiKeyId ? { apiKeyId: input.apiKeyId } : {}),
             ...(delivery === "embedded" ? { delivery } : {}),
+            ...(emeteraiPlaced ? { emeterai: emeteraiMode } : {}),
             // The send route refuses a send without this confirmation.
             expiresAt,
             reminderIntervalDays: input.reminderIntervalDays ?? null,
@@ -3251,9 +3382,45 @@ export async function sendDraftEnvelope(
         },
         tx,
       );
+
+      if (stampedBefore && emeteraiPlaced) {
+        await recordAuditEvent(
+          {
+            actorEmail: null,
+            actorType: "system",
+            createdAt: sentAt,
+            envelopeId,
+            event: "emeterai_affixed",
+            metadata: {
+              beforeSigning: true,
+              documentType: stampedBefore.placement.documentType,
+              documentTypeName: stampedBefore.placement.documentTypeName,
+              page: stampedBefore.placement.page,
+              serialNumber: stampedBefore.serialNumber,
+            },
+          },
+          tx,
+        );
+      }
     }, database);
   } catch (error) {
+    if (stampedBefore) {
+      await abandonEmeteraiBeforeSending(envelopeId, stampedBefore, {
+        database,
+        storageService,
+      });
+    }
+
     throw error;
+  }
+
+  if (stampedBefore && !emeteraiPlaced) {
+    // The e-Meterai was taken off the draft (in another tab) while it was
+    // being affixed: the envelope went out as the draft then stood, without
+    // one, and the stamped file belongs to nothing.
+    await storageService
+      .deleteObject(stampedBefore.base.key)
+      .catch(() => undefined);
   }
 
   if (delivery === "embedded") {
