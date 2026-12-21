@@ -9,6 +9,11 @@
 #
 # The script refuses to run when the app would connect to a database that is
 # not on this machine, so it can never migrate or write to production.
+#
+# The dev server listens on APP_URL's port (3000 if APP_URL has none).
+# Whatever holds that port, 8000 or 5001 is stopped first: a Docker container
+# with `docker stop`, any other process with SIGTERM, then SIGKILL if it
+# lingers.
 
 set -euo pipefail
 
@@ -18,7 +23,7 @@ RESET=0
 for arg in "$@"; do
   case "$arg" in
     --reset) RESET=1 ;;
-    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $arg (try --help)" >&2; exit 1 ;;
   esac
 done
@@ -93,14 +98,73 @@ if ! docker info >/dev/null 2>&1; then
 fi
 info "Docker is running"
 
-# --- 5. Dependencies ---------------------------------------------------------
+# --- 5. Free the app's port, 8000 and 5001 ----------------------------------
+# Sign-in and the links in emails use APP_URL, so the server must listen on
+# exactly that port: whatever holds it is stopped, rather than moving to
+# another port.
+app_url="$(node -e '
+  const fs = require("node:fs");
+  for (const f of [".env.local", ".env"]) if (fs.existsSync(f)) process.loadEnvFile(f);
+  console.log(process.env.APP_URL || "http://localhost:3000");
+')"
+port="$(node -e 'const u = new URL(process.argv[1]); console.log(u.port || 3000)' "$app_url")"
+
+FREE_PORTS=("$port" 8000 5001)
+
+# ss sees every listener, also root's; lsof only this user's, but runs on macOS.
+listening() {
+  if command -v ss >/dev/null; then
+    [[ -n "$(ss -Hltn "sport = :$1" 2>/dev/null)" ]]
+  else
+    lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1
+  fi
+}
+listener_pids() { lsof -t -nP -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | sort -u; }
+wait_until_free() {
+  for _ in $(seq 1 20); do
+    listening "$1" || return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+for p in "${FREE_PORTS[@]}"; do
+  listening "$p" || { info "Port $p is free"; continue; }
+
+  # A published container port is held by root's docker-proxy, which this
+  # user cannot kill, so stop the container itself.
+  for id in $(docker ps -q --filter "publish=$p"); do
+    warn "Port $p is held by Docker container $(docker inspect -f '{{.Name}}' "$id" | sed 's#^/##'): stopping it"
+    docker stop "$id" >/dev/null
+  done
+
+  pids="$(listener_pids "$p")"
+  if [[ -n "$pids" ]]; then
+    for pid in $pids; do
+      warn "Port $p is held by $(ps -o comm= -p "$pid" 2>/dev/null || echo '?') (pid $pid): stopping it"
+    done
+    # shellcheck disable=SC2086
+    kill $pids 2>/dev/null || true
+    if ! wait_until_free "$p"; then
+      pids="$(listener_pids "$p")"
+      # shellcheck disable=SC2086
+      [[ -n "$pids" ]] && kill -9 $pids 2>/dev/null || true
+    fi
+  fi
+
+  wait_until_free "$p" ||
+    fail "Port $p is still in use by a process this user cannot stop. Find it with 'sudo lsof -nP -iTCP:$p -sTCP:LISTEN', stop it, and run this script again."
+  info "Port $p is free"
+done
+
+# --- 6. Dependencies ---------------------------------------------------------
 stamp="node_modules/.package-lock.json"
 if [[ ! -d node_modules || ! -f "$stamp" || package-lock.json -nt "$stamp" ]]; then
   info "Installing dependencies (npm ci)"
   npm ci
 fi
 
-# --- 6. Postgres + migrations ------------------------------------------------
+# --- 7. Postgres + migrations ------------------------------------------------
 if [[ "$RESET" == 1 ]]; then
   info "Resetting the local database (all local data is wiped)"
   npm run db:reset
@@ -109,29 +173,14 @@ else
   npm run db:start
 fi
 
-# --- 7. Dev server -----------------------------------------------------------
-# Sign-in and the links in emails use APP_URL, so the server must listen on
-# the same port. Use APP_URL's port, or the next free one if something else
-# (another project's container, say) already has it.
-port_in_use() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
-
-app_url="$(node -e '
-  const fs = require("node:fs");
-  for (const f of [".env.local", ".env"]) if (fs.existsSync(f)) process.loadEnvFile(f);
-  console.log(process.env.APP_URL || "http://localhost:3000");
-')"
-port="$(node -e 'const u = new URL(process.argv[1]); console.log(u.port || 3000)' "$app_url")"
-
-if port_in_use "$port"; then
-  wanted="$port"
-  for candidate in $(seq $((port + 1)) $((port + 50))); do
-    if ! port_in_use "$candidate"; then port="$candidate"; break; fi
-  done
-  port_in_use "$port" && fail "No free port found near $wanted."
-  warn "Port $wanted is taken by: $(lsof -nP -iTCP:"$wanted" -sTCP:LISTEN | awk 'NR==2 {print $1" (pid "$2")"}')"
-  warn "Using port $port instead, with APP_URL set to match for this run."
-fi
-export APP_URL="http://localhost:$port"
+# --- 8. Dev server -----------------------------------------------------------
+# Keep APP_URL's host: opened at another address than this one, sign-in is
+# refused with "Invalid origin".
+export APP_URL="$(node -e '
+  const u = new URL(process.argv[1]);
+  u.port = process.argv[2];
+  console.log(u.origin);
+' "$app_url" "$port")"
 
 info "Starting the dev server on $APP_URL"
 info "Email is captured to .data/outbox, files are kept in .data/storage"

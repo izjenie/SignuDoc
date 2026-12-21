@@ -10,7 +10,18 @@ const { version } = JSON.parse(readFileSync("./package.json", "utf8")) as {
   version: string;
 };
 
+// `next dev` only serves its scripts to localhost unless told otherwise, so
+// a dev server opened from another computer needs APP_URL's host allowed.
+function allowedDevOrigins(): string[] {
+  try {
+    return [new URL(process.env.APP_URL ?? "").hostname];
+  } catch {
+    return [];
+  }
+}
+
 const nextConfig: NextConfig = {
+  allowedDevOrigins: allowedDevOrigins(),
   env: {
     NEXT_PUBLIC_SIGNUDOC_VERSION: version,
     // Whether Vercel BotID is on, decided once at build time so the browser
