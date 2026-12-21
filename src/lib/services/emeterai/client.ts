@@ -10,9 +10,12 @@ import {
 // ("EMETERAI - ON CLOUD HARDCODE") and the On-Cloud web-service document.
 //
 // Auth: the login token (24h JWT) goes as `Authorization: Bearer <token>` to
-// the backend and stampV2 hosts. The file-upload host takes the token as a
-// multipart form field instead (a Bearer header crashes it). The stamp host
-// reads the token from the body as `jwToken`.
+// the backend and stampV2 hosts. The file-upload host needs it twice: as a
+// Bearer header and as a multipart form field named `token`. Without the
+// header it fails with a 500 ("reading 'split'"); with the header but no
+// field it refuses with code 01 "Token Expired or Failed". Checked against
+// staging on 21 December 2026. The stamp host reads the token from the body
+// as `jwToken`.
 
 export type FetchLike = typeof fetch;
 
@@ -63,9 +66,10 @@ export type GenerateSerialNumberInput = {
 };
 
 /**
- * The visible position of the meterai, in PDF points on `page` (1-based).
- * NOTE: Peruri's example has visLLY > visURY; the exact Y origin/orientation
- * must be confirmed against a real staging stamp before trusting placement.
+ * The visible position of the meterai, in PDF points on `page` (1-based),
+ * origin bottom-left and y up, as in the PDF itself. Confirmed against a
+ * staging stamp on 21 December 2026, despite Peruri's example having
+ * visLLY > visURY.
  */
 export type StampBox = {
   page: number;
@@ -95,8 +99,10 @@ function asObject(value: unknown): Json | null {
   return value && typeof value === "object" ? (value as Json) : null;
 }
 
+// Most hosts answer with `statusCode`; the stamp host answers with
+// `errorCode` (and `errorMessage`) instead.
 function statusCodeOf(body: Json | null): string | null {
-  const code = body?.statusCode;
+  const code = body?.statusCode ?? body?.errorCode;
   return typeof code === "string" ? code : null;
 }
 
@@ -123,6 +129,10 @@ function serverMessageOf(body: Json | null): string | undefined {
 
   if (typeof err === "string") {
     return err;
+  }
+
+  if (typeof body?.errorMessage === "string" && body.errorMessage !== "-") {
+    return body.errorMessage;
   }
 
   return typeof body?.message === "string" ? body.message : undefined;
@@ -236,13 +246,17 @@ export function createEmeteraiClient(
       new Blob([view], { type: "application/pdf" }),
       file.filename,
     );
-    // The upload host reads the token from this form field, not a header.
+    // The upload host needs the token both here and as a Bearer header.
     form.append("token", token);
 
     const response = await request(
       "uploadDoc",
       `${baseUrls.fileUpload}/uploaddoc2`,
-      { body: form, method: "POST" },
+      {
+        body: form,
+        headers: { authorization: `Bearer ${token}` },
+        method: "POST",
+      },
     );
     const body = await readJson("uploadDoc", response);
 
@@ -304,10 +318,7 @@ export function createEmeteraiClient(
     return { qrFilename, serialNumber };
   }
 
-  async function stamp(
-    token: string,
-    input: StampInput,
-  ): Promise<{ urlFile: string }> {
+  async function stamp(token: string, input: StampInput): Promise<void> {
     const response = await request(
       "stamp",
       `${baseUrls.stamp}/keystamp/adapter/docSigningZ`,
@@ -340,33 +351,66 @@ export function createEmeteraiClient(
     );
     const body = await readJson("stamp", response);
 
-    assertOk("stamp", body);
-
-    const urlFile = typeof body.urlFile === "string" ? body.urlFile : null;
-
-    if (!urlFile) {
+    // Success is errorCode "00". Anything else, or no code at all, failed.
+    if (statusCodeOf(body) !== "00") {
       throw new EmeteraiError("stamp", statusCodeOf(body) ?? "99", {
         serverMessage: serverMessageOf(body),
       });
     }
-
-    return { urlFile };
   }
 
-  async function downloadStamped(urlFile: string): Promise<Uint8Array> {
-    const response = await request("downloadStamped", urlFile, {
-      headers: { accept: "application/pdf" },
-      method: "GET",
-    });
+  /**
+   * The stamped PDF, by the upload's id. The `urlFile` the stamp call gives
+   * back refuses every token it has been tried with, but this address,
+   * with the token as a Bearer header, serves the stamped file (and refuses
+   * a file that has not been stamped yet). Checked against staging on
+   * 21 December 2026.
+   */
+  async function downloadStamped(
+    token: string,
+    idFile: string,
+  ): Promise<Uint8Array> {
+    const response = await request(
+      "downloadStamped",
+      `${baseUrls.fileUpload}/getfile3/${encodeURIComponent(idFile)}`,
+      {
+        headers: {
+          accept: "application/pdf",
+          authorization: `Bearer ${token}`,
+        },
+        method: "GET",
+      },
+    );
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const isPdf =
+      bytes.length >= 4 &&
+      new TextDecoder().decode(bytes.subarray(0, 4)) === "%PDF";
 
-    if (!response.ok) {
-      throw new EmeteraiTransportError(
-        "downloadStamped",
-        `Downloading the stamped document failed (${String(response.status)}).`,
-      );
+    if (response.ok && isPdf) {
+      return bytes;
     }
 
-    return new Uint8Array(await response.arrayBuffer());
+    // Peruri answers a refusal with JSON, sometimes with a 200.
+    let body: Json | null = null;
+
+    try {
+      body = asObject(JSON.parse(new TextDecoder().decode(bytes)));
+    } catch {
+      // Not JSON.
+    }
+
+    const code = statusCodeOf(body);
+
+    if (code) {
+      throw new EmeteraiError("downloadStamped", code, {
+        serverMessage: serverMessageOf(body),
+      });
+    }
+
+    throw new EmeteraiTransportError(
+      "downloadStamped",
+      `Downloading the stamped document failed (${String(response.status)}).`,
+    );
   }
 
   async function listDocumentTypes(token: string): Promise<DocumentType[]> {

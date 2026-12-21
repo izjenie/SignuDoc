@@ -306,7 +306,17 @@ export async function startPeruriStandIn({
       }).formData();
       const file = form.get("file");
 
-      // The upload host reads the token from the form, as Peruri's does.
+      // Peruri's upload host needs the token as a Bearer header and as a
+      // form field. Without the header it fails outright.
+      if (!hasBearer(request)) {
+        json(response, 500, {
+          message:
+            "Internal Server errorCannot read properties of undefined (reading 'split')",
+          statusCode: "99",
+        });
+        return;
+      }
+
       if (form.get("token") !== TOKEN || !(file instanceof File)) {
         json(response, 200, {
           message: "Token Expired or Failed",
@@ -393,10 +403,12 @@ export async function startPeruriStandIn({
 
       state.stampRequests.push(body);
 
+      // The stamp host answers with errorCode/errorMessage, not statusCode.
       if (shouldFail("stamp")) {
         json(response, 200, {
-          message: "Internal Server Error",
-          statusCode: "97",
+          errorCode: "97",
+          errorMessage: "Internal Server Error",
+          status: "False",
         });
         return;
       }
@@ -404,14 +416,24 @@ export async function startPeruriStandIn({
       const idFile = typeof body.docId === "string" ? body.docId : "";
       const upload = uploads.get(idFile);
 
+      if (body.src !== `/sharefolder/doc_${idFile}.pdf`) {
+        json(response, 200, {
+          errorCode: "81",
+          errorMessage: `source file /app${String(body.src)} not found`,
+          status: "False",
+        });
+        return;
+      }
+
       if (
         body.jwToken !== TOKEN ||
         !upload ||
         serialForFile.get(idFile) !== body.refToken
       ) {
         json(response, 200, {
-          message: "Serial number tidak valid",
-          statusCode: "07",
+          errorCode: "07",
+          errorMessage: "Serial number tidak valid",
+          status: "False",
         });
         return;
       }
@@ -425,22 +447,44 @@ export async function startPeruriStandIn({
           state.rewritesDocument,
         ),
       );
+      // Peruri also sends a urlFile, which refuses every token; the stamped
+      // file is served from /getfile3/<id> instead.
       json(response, 200, {
-        statusCode: "00",
-        urlFile: `${base}/stamp/files/final_${idFile}.pdf`,
+        errorCode: "00",
+        errorMessage: "-",
+        status: "True",
+        urlFile: `${base}/fileupload/getfile3/final_${idFile}.pdf`,
       });
       return;
     }
 
-    const download = /^\/stamp\/files\/final_(.+)\.pdf$/.exec(path);
+    const download = /^\/fileupload\/getfile3\/([^/]+)$/.exec(path);
 
     if (download && request.method === "GET") {
       state.calls.push("download");
 
-      const bytes = stamped.get(download[1] ?? "");
+      if (shouldFail("download")) {
+        response.writeHead(500).end();
+        return;
+      }
 
-      if (shouldFail("download") || !bytes) {
-        response.writeHead(bytes ? 500 : 404).end();
+      if (!hasBearer(request)) {
+        json(response, 200, {
+          message: "error",
+          result: "Token Expired or Failed",
+          statusCode: "01",
+        });
+        return;
+      }
+
+      const bytes = stamped.get(decodeURIComponent(download[1] ?? ""));
+
+      if (!bytes) {
+        json(response, 400, {
+          message: "file not found",
+          status: "failed",
+          statusCode: "02",
+        });
         return;
       }
 

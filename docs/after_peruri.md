@@ -2,12 +2,16 @@
 
 Catatan langkah yang harus dilakukan begitu Peruri mengonfirmasi akun kita aktif untuk layanan On-Cloud dan kuota staging sudah diisi.
 
-## Kondisi saat catatan ini ditulis (20 Desember 2026)
+## Kondisi saat catatan ini ditulis (diperbarui 21 Desember 2026)
 
 - Fitur e-Meterai sudah jadi untuk ketiga mode (sesudah tanda tangan, sebelum tanda tangan, placeholder) dan ada di branch `dev`.
-- Semua uji lulus, tetapi **hanya terhadap tiruan lokal server Peruri**. Belum ada satu dokumen pun yang dibubuhi oleh Peruri asli.
-- Login, daftar jenis dokumen, dan cek saldo sudah terbukti jalan di staging dan produksi.
-- Yang belum jalan: upload dokumen (`uploaddoc2`) menolak token yang sah dengan kode `01` di staging maupun produksi. Dugaan: akun belum diaktifkan untuk On-Cloud. Saldo di kedua lingkungan masih 0.
+- **Pembubuhan sudah terbukti jalan di staging Peruri** dengan akun uji staging (dari Peruri lewat Bu Farah, 17 Desember 2026). Dua dokumen uji dibubuhi lewat klien On-Cloud: tanda tangan Peruri valid ("Emeterai Development 2024"), meterai muncul tepat di kotak yang diminta, dan kuota berkurang 1 per dokumen (saldo staging 100 → 98).
+- Dugaan lama "akun belum diaktifkan untuk On-Cloud" ternyata salah. Penyebabnya ada di kode kita, dan sudah diperbaiki:
+  - `uploaddoc2` butuh token **dua kali**: header `Authorization: Bearer` dan field form `token`.
+  - `src` untuk pembubuhan adalah `/sharefolder/doc_<id>.pdf` (sesuai `saveAs` dari upload), bukan `/sharefolder/<id>.pdf` (ditolak dengan errorCode `81`).
+  - Host stamp menjawab dengan `errorCode`/`errorMessage`, bukan `statusCode`.
+  - `urlFile` dari jawaban stamp menolak token apa pun; hasil diunduh dari `getfile3/<id>` dengan header Bearer.
+- Yang belum diuji: alur lengkap di aplikasi (amplop, Settings, ketiga mode, coba ulang di UI) dan status segel SignuDoc setelah dibubuhi. Itu bagian 2–3 di bawah.
 
 ## 0. Pastikan dulu apa yang diaktifkan Peruri
 
@@ -100,14 +104,13 @@ Hal yang perlu diingat di produksi:
 
 ## 6. Hal yang belum terbukti dan tempat memperbaikinya
 
-| Yang belum terbukti                                                           | Gejala kalau salah                                         | Tempat di kode                                                          |
-| ----------------------------------------------------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Arah sumbu Y koordinat `visLLY`/`visURY`                                      | Meterai muncul terbalik atas-bawah dari posisi kotak       | `src/lib/services/emeterai/stamp-box.ts` (ada catatan cara membaliknya) |
-| Pola path `/sharefolder/...` untuk `src`, `dest`, `spesimenPath`              | Pembubuhan gagal dengan galat berkas tidak ditemukan       | `src/lib/services/emeterai/index.ts`                                    |
-| PDF hasil Peruri bisa ditambahi tanda tangan (mode "Before")                  | Pengiriman ditolak: "cannot be added to"                   | `src/lib/emeterai-affix.ts` (`assertCanBeAddedTo`)                      |
-| Segel SignuDoc tetap valid setelah dibubuhi Peruri (mode "After"/placeholder) | Acrobat menandai segel tidak valid                         | `src/lib/emeterai-affix.ts` (`affixEmeteraiToCompletedEnvelope`)        |
-| Nomor seri bisa dipakai lagi saat coba ulang                                  | **Try again** gagal terus setelah pembubuhan pertama gagal | `src/lib/services/emeterai/index.ts` (`stampDocument`, bagian `resume`) |
-| Batas ukuran 10 MB                                                            | Upload ditolak untuk PDF besar                             | `src/lib/emeterai-affix.ts` (`EMETERAI_MAX_PDF_BYTES`)                  |
+| Yang belum terbukti                                                           | Gejala kalau salah                       | Tempat di kode                                                   |
+| ----------------------------------------------------------------------------- | ---------------------------------------- | ---------------------------------------------------------------- |
+| PDF hasil Peruri bisa ditambahi tanda tangan (mode "Before")                  | Pengiriman ditolak: "cannot be added to" | `src/lib/emeterai-affix.ts` (`assertCanBeAddedTo`)               |
+| Segel SignuDoc tetap valid setelah dibubuhi Peruri (mode "After"/placeholder) | Acrobat menandai segel tidak valid       | `src/lib/emeterai-affix.ts` (`affixEmeteraiToCompletedEnvelope`) |
+| Batas ukuran 10 MB                                                            | Upload ditolak untuk PDF besar           | `src/lib/emeterai-affix.ts` (`EMETERAI_MAX_PDF_BYTES`)           |
+
+Sudah terbukti di staging (21 Desember 2026), jadi tidak perlu diperiksa lagi: arah sumbu Y (asal kiri-bawah, y ke atas, sama dengan PDF), path `/sharefolder/...` untuk `src`/`dest`/`spesimenPath`, dan coba ulang dengan nomor seri yang sama (tidak memakai kuota kedua).
 
 ## 7. Catatan untuk pengembangan
 

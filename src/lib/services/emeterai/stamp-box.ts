@@ -22,9 +22,9 @@ function round(value: number): number {
  * field value is placed, so a page that is turned or cropped gets the
  * e-Meterai where the sender put it on screen.
  *
- * NOTE: Peruri's sample stamp body has visLLY > visURY, which may mean it
- * measures y from the top. That cannot be confirmed until a live On-Cloud
- * stamp works. If so, the fix is here: send (page height - y) instead.
+ * Peruri's sample stamp body has visLLY > visURY, but a staging stamp on
+ * 21 December 2026 put the meterai exactly in a box given with y measured
+ * from the bottom, so these coordinates go to Peruri as they are.
  */
 export async function emeteraiStampBoxForPdf(
   pdf: Uint8Array,

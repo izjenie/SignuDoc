@@ -34,11 +34,9 @@ const SHARE_FOLDER = "/sharefolder";
  * The Peruri-side file paths a stamp call refers to, built from the upload id
  * and QR file name the earlier steps returned.
  *
- * NOTE: this path convention follows Peruri's On-Cloud Postman collection and
- * has NOT yet been confirmed against a live stamp (the test account is not
- * On-Cloud-enabled and staging quota is 0). `src` in particular is a best
- * guess — Peruri also receives `docId`, so it may locate the source by id
- * regardless. Verify all three once a staging stamp succeeds.
+ * The upload is saved as `doc_<id>.pdf` (the `saveAs` the upload answers
+ * with); `<id>.pdf` is refused with errorCode 81, "source file not found".
+ * Confirmed against a staging stamp on 21 December 2026.
  */
 export function buildStampPaths(
   idFile: string,
@@ -47,7 +45,7 @@ export function buildStampPaths(
   return {
     destPath: `${SHARE_FOLDER}/final_${idFile}.pdf`,
     qrPath: `${SHARE_FOLDER}/${qrFilename}`,
-    srcPath: `${SHARE_FOLDER}/${idFile}.pdf`,
+    srcPath: `${SHARE_FOLDER}/doc_${idFile}.pdf`,
   };
 }
 
@@ -129,7 +127,7 @@ export async function stampDocument(
 
   const paths = buildStampPaths(serial.idFile, serial.qrFilename);
 
-  const { urlFile } = await client.stamp(token, {
+  await client.stamp(token, {
     box: request.box,
     destPath: paths.destPath,
     idFile: serial.idFile,
@@ -139,7 +137,7 @@ export async function stampDocument(
     srcPath: paths.srcPath,
   });
 
-  const stampedPdf = await client.downloadStamped(urlFile);
+  const stampedPdf = await client.downloadStamped(token, serial.idFile);
 
   return { serialNumber: serial.serialNumber, stampedPdf };
 }

@@ -93,13 +93,15 @@ test("login maps a wrong-credentials code to an EmeteraiError", async () => {
   });
 });
 
-test("uploadDoc sends the token as a form field and returns the file id", async () => {
+test("uploadDoc sends the token as a header and a form field and returns the file id", async () => {
   let sawToken: FormDataEntryValue | null = null;
+  let sawAuthorization: string | null = null;
   const { fetch } = routedFetch([
     {
       handle: (_url, init) => {
         assert.ok(init.body instanceof FormData);
         sawToken = init.body.get("token");
+        sawAuthorization = new Headers(init.headers).get("authorization");
         assert.ok(init.body.get("file") instanceof Blob);
         return json({ id: "file-9", name: "doc.pdf" });
       },
@@ -114,6 +116,7 @@ test("uploadDoc sends the token as a form field and returns the file id", async 
   });
 
   assert.equal(sawToken, "jwt-token");
+  assert.equal(sawAuthorization, "Bearer jwt-token");
   assert.deepEqual(result, { idFile: "file-9", name: "doc.pdf" });
 });
 
@@ -204,14 +207,16 @@ test("generateSerialNumber flags an out-of-quota failure", async () => {
   );
 });
 
-test("stamp returns the download url and sends the serial as refToken", async () => {
+test("stamp sends the serial as refToken and succeeds on errorCode 00", async () => {
   let body: Record<string, unknown> = {};
   const { fetch } = routedFetch([
     {
       handle: (_url, init) => {
         body = JSON.parse(String(init.body));
         return json({
-          statusCode: "00",
+          errorCode: "00",
+          errorMessage: "-",
+          status: "True",
           urlFile: "https://upload.test/getfile3/final_file-9.pdf",
         });
       },
@@ -220,34 +225,105 @@ test("stamp returns the download url and sends the serial as refToken", async ()
   ]);
   const client = createEmeteraiClient(CONFIG, { fetch });
 
-  const result = await client.stamp("jwt-token", {
+  await client.stamp("jwt-token", {
     box: { page: 1, visLLX: 10, visLLY: 110, visURX: 110, visURY: 10 },
     destPath: "/sharefolder/final_file-9.pdf",
     idFile: "file-9",
     qrPath: "/sharefolder/qr_abc.png",
     reason: "Akta",
     serialNumber: "SN12345",
-    srcPath: "/sharefolder/file-9.pdf",
+    srcPath: "/sharefolder/doc_file-9.pdf",
   });
 
-  assert.equal(result.urlFile, "https://upload.test/getfile3/final_file-9.pdf");
   assert.equal(body.refToken, "SN12345");
+  assert.equal(body.src, "/sharefolder/doc_file-9.pdf");
   assert.equal(body.onPrem, false);
   assert.equal(body.visSignaturePage, 1);
 });
 
-test("downloadStamped returns the pdf bytes", async () => {
-  const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46]);
+test("stamp reports Peruri's errorCode and errorMessage", async () => {
   const { fetch } = routedFetch([
-    { handle: () => new Response(pdf, { status: 200 }), on: "/getfile3/" },
+    {
+      handle: () =>
+        json({
+          errorCode: "81",
+          errorMessage: "source file /app/sharefolder/file-9.pdf not found",
+          status: "False",
+        }),
+      on: "/keystamp/adapter/docSigningZ",
+    },
   ]);
   const client = createEmeteraiClient(CONFIG, { fetch });
 
-  const bytes = await client.downloadStamped(
-    "https://upload.test/getfile3/final_file-9.pdf",
+  await assert.rejects(
+    client.stamp("jwt-token", {
+      box: { page: 1, visLLX: 10, visLLY: 10, visURX: 110, visURY: 110 },
+      destPath: "/sharefolder/final_file-9.pdf",
+      idFile: "file-9",
+      qrPath: "/sharefolder/qr_abc.png",
+      reason: "Akta",
+      serialNumber: "SN12345",
+      srcPath: "/sharefolder/file-9.pdf",
+    }),
+    (error) => {
+      assert.ok(error instanceof EmeteraiError);
+      assert.equal(error.endpoint, "stamp");
+      assert.equal(error.code, "81");
+      assert.equal(
+        error.serverMessage,
+        "source file /app/sharefolder/file-9.pdf not found",
+      );
+      return true;
+    },
   );
+});
+
+test("downloadStamped fetches getfile3/<id> with a Bearer token", async () => {
+  const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]);
+  let sawUrl = "";
+  let sawAuthorization: string | null = null;
+  const { fetch } = routedFetch([
+    {
+      handle: (url, init) => {
+        sawUrl = url;
+        sawAuthorization = new Headers(init.headers).get("authorization");
+        return new Response(pdf, { status: 200 });
+      },
+      on: "/getfile3/",
+    },
+  ]);
+  const client = createEmeteraiClient(CONFIG, { fetch });
+
+  const bytes = await client.downloadStamped("jwt-token", "file-9");
 
   assert.deepEqual(bytes, pdf);
+  assert.ok(sawUrl.endsWith("/getfile3/file-9"));
+  assert.equal(sawAuthorization, "Bearer jwt-token");
+});
+
+test("downloadStamped rejects a JSON refusal sent with a 200", async () => {
+  const { fetch } = routedFetch([
+    {
+      handle: () =>
+        json({
+          message: "error",
+          result: "Token Expired or Failed",
+          statusCode: "01",
+        }),
+      on: "/getfile3/",
+    },
+  ]);
+  const client = createEmeteraiClient(CONFIG, { fetch });
+
+  await assert.rejects(
+    client.downloadStamped("jwt-token", "file-9"),
+    (error) => {
+      assert.ok(error instanceof EmeteraiError);
+      assert.equal(error.endpoint, "downloadStamped");
+      assert.equal(error.code, "01");
+      return true;
+    },
+  );
 });
 
 test("checkSaldo reads the balance", async () => {
@@ -300,7 +376,9 @@ test("stampDocument runs login, upload, serial, stamp and download in order", as
       handle: () => {
         seen.push("stamp");
         return json({
-          statusCode: "00",
+          errorCode: "00",
+          errorMessage: "-",
+          status: "True",
           urlFile: "https://upload.test/getfile3/final_file-9.pdf",
         });
       },

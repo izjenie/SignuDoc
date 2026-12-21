@@ -27,7 +27,7 @@ const MESSAGES: Partial<Record<EmeteraiEndpoint, Record<string, string>>> = {
     "99": "Peruri's e-Meterai service had an internal error.",
   },
   uploadDoc: {
-    "01": "Peruri refused the e-Meterai login token. The account may not be enabled for the On-Cloud service.",
+    "01": "Peruri refused the e-Meterai login token.",
     "99": "Peruri's e-Meterai service had an error while taking the document.",
   },
   generateSerialNumber: {
@@ -43,6 +43,7 @@ const MESSAGES: Partial<Record<EmeteraiEndpoint, Record<string, string>>> = {
   stamp: {
     "01": "Peruri refused the e-Meterai login token.",
     "07": "Peruri refused the e-Meterai serial number.",
+    "81": "Peruri could not find the uploaded document to affix the e-Meterai to.",
     "90": "A required value was missing when affixing the e-Meterai.",
     "91": "Peruri could not find the e-Meterai signing profile.",
     "92": "Peruri could not process the document while affixing the e-Meterai.",
@@ -50,6 +51,10 @@ const MESSAGES: Partial<Record<EmeteraiEndpoint, Record<string, string>>> = {
     "94": "Peruri could not read the e-Meterai certificate.",
     "97": "Peruri's e-Meterai service had an error while affixing the e-Meterai.",
     "99": "Peruri's e-Meterai service had an error while affixing the e-Meterai.",
+  },
+  downloadStamped: {
+    "01": "Peruri refused the e-Meterai login token while downloading the stamped document.",
+    "02": "Peruri does not have a stamped document for this upload.",
   },
   listDocumentTypes: {
     "01": "Peruri returned no document types.",
