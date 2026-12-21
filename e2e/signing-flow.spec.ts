@@ -297,7 +297,9 @@ test("a new install is set up, a sender sends a PDF and a recipient signs it", a
       // The product's own link goes to its repository. There is no site
       // run by the project to send anyone to.
       await expect(
-        footer.getByRole("link", { name: "Powered by SignuDoc" }),
+        footer.getByRole("link", {
+          name: "Powered by Special Version of SignuDoc for InovasiGroup",
+        }),
       ).toHaveAttribute("href", "https://github.com/NYLLON-SOFTWARE/SignuDoc");
     }
 

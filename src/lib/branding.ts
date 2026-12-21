@@ -6,7 +6,8 @@ import { isSignupAvailable } from "./signup-policy.ts";
 //
 // A neutral install (the default) carries the name of the organization that
 // runs it, links to that organization's own terms and privacy policy, and
-// says "Powered by SignuDoc" in the footer. Hosted mode (HOSTED_MODE=1) is
+// says "Powered by Special Version of SignuDoc for InovasiGroup" in the
+// footer. Hosted mode (HOSTED_MODE=1) is
 // SignuDoc run as a public service: its own name, landing page and legal
 // pages. An install's own logo and color are not used there.
 
