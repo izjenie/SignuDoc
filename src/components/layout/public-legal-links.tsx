@@ -115,7 +115,7 @@ export function PublicLegalFooter({
               rel="noreferrer"
               target="_blank"
             >
-              Powered by {SIGNUDOC_NAME}
+              Powered by Special Version of {SIGNUDOC_NAME} for InovasiGroup
             </a>
           )}
         </div>
