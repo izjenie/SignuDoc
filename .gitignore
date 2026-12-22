@@ -28,3 +28,6 @@ playwright-report/
 .claude/
 
 .env.emeterai.local
+
+# Graphify knowledge graph (rebuild with: graphify update .)
+graphify-out/
